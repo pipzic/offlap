@@ -114,6 +114,11 @@ type LogsRequest struct {
 	Context int    `json:"context,omitempty"` // lines around a match
 }
 
+// LogsReply goes before the output.
+type LogsReply struct {
+	At int64 `json:"at"` // where in the file it begins
+}
+
 type GetRequest struct {
 	ID     string `json:"id"`
 	Path   string `json:"path"`

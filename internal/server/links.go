@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/pipzic/offlap/internal/files"
 	"github.com/pipzic/offlap/internal/wire"
 )
 
@@ -71,6 +70,10 @@ func (s *supervisor) openTunnels() error {
 				c, err := l.Accept()
 				if err != nil {
 					return
+				}
+				if !ours(c) {
+					c.Close() // the port is open for all users of the server, the laptop is not
+					continue
 				}
 				go s.passOn(t, byte(i), c)
 			}
@@ -269,14 +272,14 @@ func (p *podman) service(ctx context.Context, sv *wire.Service, inside bool) err
 		case <-ctx.Done():
 			return context.Cause(ctx)
 		case why := <-ended:
-			return fail("%s\n%s", why, p.end(j.log))
+			return fail("%s\n%s", why, lastWords(j.log))
 		case <-time.After(200 * time.Millisecond):
 		}
-		if p.answers(name, sv) {
+		if p.answers(ctx, name, sv) {
 			break
 		}
 		if time.Now().After(until) {
-			return fail("it is not ready after 2 minutes\n%s", p.end(j.log))
+			return fail("it is not ready after 2 minutes\n%s", lastWords(j.log))
 		}
 	}
 	p.places[sv.Name] = fmt.Sprintf("127.0.0.1:%d", sv.Port)
@@ -290,26 +293,15 @@ func (p *podman) service(ctx context.Context, sv *wire.Service, inside bool) err
 	return nil
 }
 
-// end is the last words of a service, for the message about its failure.
-func (p *podman) end(log string) string {
-	f, err := os.Open(log)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	at := tail(f, 10)
-	f.Seek(at, io.SeekStart)
-	data, _ := io.ReadAll(io.LimitReader(f, 4000))
-	return strings.TrimSpace(string(data))
-}
-
 // answers tells whether a service is ready: its own check passes, or someone listens on its port.
-func (p *podman) answers(name string, sv *wire.Service) bool {
+func (p *podman) answers(ctx context.Context, name string, sv *wire.Service) bool {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	if sv.Ready != "" {
-		_, err := podmanOut("exec", name, "sh", "-c", sv.Ready)
+		_, err := podmanIn(ctx, "exec", name, "sh", "-c", sv.Ready)
 		return err == nil
 	}
-	out, err := podmanOut("exec", name, "cat", "/proc/net/tcp", "/proc/net/tcp6")
+	out, err := podmanIn(ctx, "exec", name, "cat", "/proc/net/tcp", "/proc/net/tcp6")
 	return listens(out, sv.Port) || err != nil && strings.Contains(err.Error(), "executable file")
 }
 
@@ -347,38 +339,51 @@ func (s *supervisor) expand(v string) string {
 	})
 }
 
-// haveData tells whether data is in place. When a run changed it, it goes and has to be sent again.
+// haveData tells whether data is in place as it was sent.
 func (h Home) haveData(manifest string) bool {
 	m, err := h.blobs().Manifest(manifest)
 	dir := h.data(manifest)
-	if err != nil || !isDir(dir) {
-		return false
-	}
-	if !m.Intact(dir) {
-		files.Remove(dir)
+	if err != nil || !isDir(dir) || !m.Intact(dir) {
 		return false
 	}
 	now := time.Now()
-	return h.blobs().Use(manifest) && os.Chtimes(dir, now, now) == nil
+	return h.blobs().Use(manifest, -1) && os.Chtimes(dir, now, now) == nil
 }
 
-// layData puts what was sent into place.
-func (h Home) layData(d wire.Data) error {
-	return h.locked(func() error {
-		if h.haveData(d.Manifest) {
-			return nil
+// layData puts what was sent into place. Call it with the queue locked.
+func (h Home) layData(d wire.Data, spec *wire.Spec) error {
+	if h.haveData(d.Manifest) {
+		return nil
+	}
+	dir := h.data(d.Manifest)
+	if isDir(dir) {
+		for _, st := range h.active() {
+			for _, other := range st.Spec.Data {
+				if other.Manifest == d.Manifest {
+					return wire.Errorf(wire.KindBad, "a run changed the data %s, and %s still works with it; wait for it or stop it", d.Name, st.Spec.ID)
+				}
+			}
 		}
-		m, err := h.blobs().Manifest(d.Manifest)
-		if err != nil || len(h.missing(m)) > 0 {
-			return wire.Errorf(wire.KindBad, "the files of %s are not on the server", d.Name)
+		if err := h.away(dir); err != nil {
+			return err
 		}
-		tmp := h.data(d.Manifest) + ".new"
-		files.Remove(tmp)
-		if err := h.blobs().Move(tmp, m); err != nil {
-			return fmt.Errorf("data %s: %w", d.Name, err)
+	}
+	m, err := h.blobs().Manifest(d.Manifest)
+	if err != nil || len(h.missing(m)) > 0 {
+		return wire.Errorf(wire.KindChanged, "the files of %s are not on the server any more", d.Name)
+	}
+	manifests := []string{spec.Manifest}
+	for _, other := range spec.Data {
+		if other.Manifest != d.Manifest && !h.haveData(other.Manifest) {
+			manifests = append(manifests, other.Manifest)
 		}
-		return os.Rename(tmp, h.data(d.Manifest))
-	})
+	}
+	tmp := dir + ".new"
+	h.wipe(tmp)
+	if err := h.blobs().Move(tmp, m, h.needed(manifests...)); err != nil {
+		return fmt.Errorf("data %s: %w", d.Name, err)
+	}
+	return os.Rename(tmp, dir)
 }
 
 // placeData tells the command where its data is.

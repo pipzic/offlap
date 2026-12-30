@@ -1,10 +1,12 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -28,6 +30,8 @@ const (
 	grace   = 10 * time.Second
 	minDisk = 200 << 20
 	maxLog  = 1 << 30
+
+	guestTime = 5 * time.Minute // for a person to come into a shell
 )
 
 // job is one command of a run: the preparation or the command itself.
@@ -44,6 +48,9 @@ type job struct {
 	kill    func(grace time.Duration) // stops what is not a child, like a container
 	report  func(memory int64)        // called about twice a second
 	beside  bool                      // a service, not a part of the command
+	began   func() bool               // tells whether the command itself came to run
+	guest   bool                      // the command waits for a person with a terminal
+	stdin   []byte
 }
 
 // launch is what the helper needs to become the command. The arguments go through a file because
@@ -52,42 +59,75 @@ type launch struct {
 	Argv []string `json:"argv"`
 	Dir  string   `json:"dir"`
 	Stay bool     `json:"stay,omitempty"` // the helper stays above the command and takes in what it loses
+	Mark string   `json:"mark"`           // file that tells that systemd did its part
+}
+
+func fail(code int, format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "offlap: "+format+"\n", a...)
+	os.Exit(code)
 }
 
 // Exec turns the helper into the command from the file.
 func Exec(path string) {
-	fail := func(code int, format string, a ...any) {
-		fmt.Fprintf(os.Stderr, "offlap: "+format+"\n", a...)
-		os.Exit(code)
-	}
 	var l launch
 	if err := readJSON(path, &l); err != nil {
 		fail(125, "%v", err)
 	}
 	killTogether()
+	os.WriteFile(l.Mark, nil, 0o600)
 	if err := os.Chdir(l.Dir); err != nil {
 		fail(125, "%v", err)
 	}
 	os.Setenv("PWD", l.Dir)
-	bin, err := exec.LookPath(l.Argv[0])
-	if err != nil && !errors.Is(err, exec.ErrDot) {
-		if errors.Is(err, os.ErrPermission) {
-			fail(126, "%s: the file is not executable", l.Argv[0])
-		}
-		fail(127, "%s: no such command on this server", l.Argv[0])
-	}
 	if l.Stay {
 		adopt()
-		c := exec.Command(bin, l.Argv[1:]...)
+		c := exec.Command(program(l.Argv[0]), l.Argv[1:]...)
 		c.Stdout, c.Stderr = os.Stdout, os.Stderr
 		c.Run()
 		os.Exit(max(c.ProcessState.ExitCode(), 0))
 	}
-	err = syscall.Exec(bin, l.Argv, os.Environ())
-	if errors.Is(err, syscall.ENOEXEC) { // a script without its first line
-		err = syscall.Exec("/bin/sh", append([]string{"sh", bin}, l.Argv[1:]...), os.Environ())
+	Become(l.Argv)
+}
+
+// Unwrap works inside a container: it takes the secret variables from stdin and becomes the
+// command. Podman writes the settings of a container to the disk, and this way they are not there.
+func Unwrap(argv []string) {
+	var secrets map[string]string
+	if err := json.NewDecoder(os.Stdin).Decode(&secrets); err != nil {
+		fail(125, "secret variables: %v", err)
 	}
-	fail(126, "%s: %v", l.Argv[0], err)
+	for k, v := range secrets {
+		os.Setenv(k, v)
+	}
+	null, err := os.Open(os.DevNull)
+	if err == nil {
+		err = unix.Dup2(int(null.Fd()), 0)
+	}
+	if err != nil {
+		fail(125, "%v", err)
+	}
+	Become(argv)
+}
+
+func program(name string) string {
+	bin, err := exec.LookPath(name)
+	if err != nil && !errors.Is(err, exec.ErrDot) {
+		if errors.Is(err, os.ErrPermission) {
+			fail(126, "%s: the file is not executable", name)
+		}
+		fail(127, "%s: there is no such command", name)
+	}
+	return bin
+}
+
+// Become turns this process into the command.
+func Become(argv []string) {
+	bin := program(argv[0])
+	err := syscall.Exec(bin, argv, os.Environ())
+	if errors.Is(err, syscall.ENOEXEC) { // a script without its first line
+		err = syscall.Exec("/bin/sh", append([]string{"sh", bin}, argv[1:]...), os.Environ())
+	}
+	fail(126, "%s: %v", argv[0], err)
 }
 
 // do runs the job to its end. An *ending is an error of the job itself: over a limit or stopped;
@@ -97,8 +137,10 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 	if err != nil {
 		return 0, err
 	}
-	file := s.home.run(s.id, "launch-"+strings.TrimSuffix(j.unit, ".scope")+".json")
-	if err := writeJSON(file, launch{j.argv, j.dir, j.beside}); err != nil {
+	unit := strings.TrimSuffix(j.unit, ".scope")
+	file, mark := s.home.run(s.id, "launch-"+unit+".json"), s.home.run(s.id, "began-"+unit)
+	os.Remove(mark)
+	if err := writeJSON(file, launch{j.argv, j.dir, j.beside, mark}); err != nil {
 		return 0, err
 	}
 	log, err := os.OpenFile(j.log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
@@ -116,11 +158,15 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 	c := exec.Command(argv[0], argv[1:]...)
 	c.Env, c.Dir, c.Stdout, c.Stderr = userEnv(j.env), "/", log, log
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if j.stdin != nil {
+		c.Stdin = bytes.NewReader(j.stdin)
+	}
 	if err := c.Start(); err != nil {
 		return 0, err
 	}
 	began, done := time.Now(), make(chan error, 1)
 	go func() { done <- c.Wait() }()
+	s.home.writeRoot(s.id, unit, c.Process.Pid)
 	t := &tree{root: c.Process.Pid, apart: &s.apart, seen: map[int]string{}}
 	if j.beside {
 		s.apart.add(c.Process.Pid)
@@ -145,6 +191,9 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 		}
 		sc.end()
 	}
+	if !j.beside {
+		t.join(marked(s.id))
+	}
 	t.end(2 * time.Second)
 	if over != nil {
 		<-done
@@ -159,7 +208,22 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 	if over != nil {
 		return code, over
 	}
+	if _, err := os.Stat(mark); code != 0 && err != nil || code == 125 && j.began != nil && !j.began() {
+		return code, fmt.Errorf("the command did not start: %s", lastWords(j.log))
+	}
 	return code, nil
+}
+
+// lastWords are the last lines of an output, for the message about a failure.
+func lastWords(log string) string {
+	f, err := os.Open(log)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	f.Seek(tail(f, 10), io.SeekStart)
+	data, _ := io.ReadAll(io.LimitReader(f, 4000))
+	return strings.TrimSpace(string(data))
 }
 
 func memoryEnding(limit int64) *ending {
@@ -203,6 +267,11 @@ func (s *supervisor) watch(ctx context.Context, j job, pid int, sc *scope, t *tr
 		}
 		if j.report != nil {
 			j.report(used)
+		}
+		if j.guest && time.Since(began) > guestTime {
+			if _, err := os.Stat(s.home.run(s.id, "attached")); err != nil {
+				return &ending{wire.Stopped, fmt.Sprintf("nobody came into the shell for %s", guestTime)}
+			}
 		}
 		if j.time > 0 && time.Since(began) > j.time {
 			return &ending{wire.OutOfTime, fmt.Sprintf("the run did not end in %s", j.time)}

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -22,11 +23,11 @@ type surroundings struct {
 	Dir string
 }
 
-// waiting is the command of such a run in a container.
-var waiting = []string{"sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"}
+// The file in a container that tells where its command holds the variables.
+const heldInside = "/tmp/.offlap-shell"
 
-// Hold is the command of such a run on the machine itself. It gives its variables, which may be
-// secret, to the shell without writing them down.
+// Hold is the command of such a run. It gives its variables, which may be secret, to the shell
+// without writing them down.
 func Hold(at string) error {
 	dir, err := os.MkdirTemp("/tmp", "offlap") // the path of a socket has to be short
 	if err != nil {
@@ -73,19 +74,9 @@ func Attach(h Home, id string) error {
 	var c *exec.Cmd
 	if st.Spec.InPodman() {
 		login()
-		c = exec.Command("podman", "exec", "-it", "offlap-"+id, "sh", "-c", "command -v bash >/dev/null && exec bash; exec sh")
+		c = exec.Command("podman", "exec", "-it", "offlap-"+id, helperInside, "enter", heldInside)
 	} else {
-		path, err := os.ReadFile(h.run(id, "shell"))
-		if err != nil {
-			return err
-		}
-		conn, err := net.Dial("unix", string(path))
-		if err != nil {
-			return err
-		}
-		var s surroundings
-		err = json.NewDecoder(conn).Decode(&s)
-		conn.Close()
+		s, err := held(h.run(id, "shell"))
 		if err != nil {
 			return err
 		}
@@ -93,7 +84,47 @@ func Attach(h Home, id string) error {
 		c.Env, c.Dir = append(s.Env, "TERM="+os.Getenv("TERM")), s.Dir
 	}
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	os.WriteFile(h.run(id, "attached"), nil, 0o600)
 	c.Run()
+	return nil
+}
+
+// held asks the command of the run for its variables. A moment after the start they may not be there.
+func held(at string) (s surroundings, err error) {
+	for range 50 {
+		var path []byte
+		if path, err = os.ReadFile(at); err == nil && len(path) > 0 {
+			var c net.Conn
+			if c, err = net.Dial("unix", string(path)); err == nil {
+				err = json.NewDecoder(c).Decode(&s)
+				c.Close()
+				return s, err
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return s, or2(err, errors.New("the shell of the run is not ready"))
+}
+
+// Enter becomes a shell inside a container.
+func Enter(at string) error {
+	s, err := held(at)
+	if err != nil {
+		return err
+	}
+	term := os.Getenv("TERM")
+	os.Clearenv()
+	for _, kv := range append(s.Env, "TERM="+term) {
+		k, v, _ := strings.Cut(kv, "=")
+		os.Setenv(k, v)
+	}
+	if err := os.Chdir(s.Dir); err != nil {
+		return err
+	}
+	if _, err := exec.LookPath("bash"); err == nil {
+		Become([]string{"bash"})
+	}
+	Become([]string{"sh"})
 	return nil
 }
 

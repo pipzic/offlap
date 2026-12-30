@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -28,12 +29,22 @@ type podman struct {
 	stops []func()
 }
 
-const workdir = "/work"
+const (
+	workdir      = "/work"
+	helperInside = "/offlap-helper" // this program inside the container; it needs nothing of the image
+)
 
 func (p *podman) name() string { return "offlap-" + p.supervisor.id }
 
 func podmanOut(args ...string) (string, error) {
-	c := exec.Command("podman", append([]string{"--log-level=error"}, args...)...)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return podmanIn(ctx, args...)
+}
+
+func podmanIn(ctx context.Context, args ...string) (string, error) {
+	c := exec.CommandContext(ctx, "podman", append([]string{"--log-level=error"}, args...)...)
+	c.WaitDelay = time.Second
 	c.Env = userEnv(os.Environ())
 	out, err := c.Output()
 	var e *exec.ExitError
@@ -59,9 +70,13 @@ func (h Home) labels(id string) []string {
 }
 
 // leftovers finds containers whose runs are over: the supervisor was killed and removed nothing.
-func (h Home) leftovers() (names []string) {
+// only names one run, empty means all.
+func (h Home) leftovers(only string) (names []string) {
 	for line := range strings.Lines(output("podman", "ps", "-a", "--filter", "label=offlap.home="+string(h), "--format", `{{index .Labels "offlap"}} {{.Names}}`)) {
 		id, name, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if only != "" && id != only {
+			continue
+		}
 		if st, err := h.load(id); name != "" && (err != nil || st.State == wire.Done) {
 			names = append(names, name)
 		}
@@ -122,10 +137,11 @@ func (p *podman) prepare(ctx context.Context) (int, error) {
 	if err := p.slot.save(); err != nil {
 		return 0, err
 	}
-	args, env := p.arguments(p.name()+"-prepare", "", []string{"sh", "-c", spec.Prepare})
 	name := p.name() + "-prepare"
 	defer discard(name)
-	code, err := p.stage(ctx, job{argv: args, env: env, dir: "/", cpus: spec.CPUs, kill: stopper(name)})
+	j := p.container(name, "", []string{"sh", "-c", spec.Prepare})
+	j.cpus = spec.CPUs
+	code, err := p.stage(ctx, j)
 	if err == nil && code == 0 {
 		p.slot.state.Prepared = mark
 		err = p.slot.save()
@@ -204,7 +220,7 @@ func (p *podman) obtain(ctx context.Context) (int, error) {
 func (p *podman) pull(ctx context.Context, name, platform string) (id string, code int, err error) {
 	for try := 0; ; try++ {
 		out, err := podmanOut("image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", name)
-		if id, arch, _ := strings.Cut(out, " "); err == nil && strings.HasPrefix(platform, arch) {
+		if id, arch, _ := strings.Cut(out, " "); err == nil && (platform == arch || strings.HasPrefix(platform, arch+"/")) {
 			p.home.usedImage(name, try > 0)
 			return id, 0, nil
 		}
@@ -259,9 +275,16 @@ func (p *podman) forget(repo, newest string) {
 
 var copies = regexp.MustCompile(`(?im)^\s*(?:COPY|ADD)\s+((?:.*\\\n)*.*)$`)
 
+// Things that make a Containerfile hard to read: files of the project mounted into a step, a comment
+// inside a long line, other ends of lines, another sign for a long line.
+var odd = regexp.MustCompile(`(?im)--mount|\\\n\s*#|\r|^#\s*escape\s*=|^\s*COPY\s.*<<`)
+
 // sources lists what a Containerfile takes from the project. When it is not plain, everything is.
 func sources(text string) []string {
 	all := []string{"**"}
+	if odd.MatchString(text) {
+		return all
+	}
 	var found []string
 	for _, m := range copies.FindAllStringSubmatch(text, -1) {
 		words := strings.Fields(strings.ReplaceAll(m[1], "\\\n", " "))
@@ -327,10 +350,10 @@ func (p *podman) whose() (string, error) {
 	return out, nil
 }
 
-// arguments makes the command line of `podman run` and the environment for it.
-func (p *podman) arguments(name, dir string, argv []string) (args, env []string) {
+// container is a job that runs a command in a container of its own.
+func (p *podman) container(name, dir string, argv []string) job {
 	spec := &p.st.Spec
-	args = append([]string{"podman", "--log-level=error", "run", "--name", name}, p.home.labels(p.supervisor.id)...)
+	args := append([]string{"podman", "--log-level=error", "run", "--name", name}, p.home.labels(p.supervisor.id)...)
 	args = append(args,
 		"--entrypoint", "", "--security-opt", "label=disable", "--pull", "never",
 		"--cgroups=disabled", // the scope around podman holds the limits
@@ -364,17 +387,27 @@ func (p *podman) arguments(name, dir string, argv []string) (args, env []string)
 	if spec.Script != "" {
 		args = append(args, "-v", p.home.run(p.supervisor.id, "script")+":/offlap:ro")
 	}
-	env = append([]string{}, p.login...)
 	for k, v := range p.variables() {
-		if _, hidden := p.secrets[k]; hidden {
-			// The value goes through the environment of podman, not through its arguments.
-			args = append(args, "--env", k)
-			env = append(env, k+"="+v)
-		} else {
+		if _, hidden := p.secrets[k]; !hidden {
 			args = append(args, "--env", k+"="+v)
 		}
 	}
-	return slices.Concat(args, []string{p.id}, argv), env
+	j := job{env: p.login, dir: "/", kill: stopper(name), began: func() bool {
+		out, err := podmanOut("inspect", "--format", "{{.State.StartedAt.IsZero}}", name)
+		return err == nil && out == "false"
+	}}
+	// This program starts the command: it says plainly when there is no such command, and it takes
+	// the secret variables, which are not in the settings of the container that way.
+	self, _ := os.Executable()
+	args = append(args, "-v", self+":"+helperInside+":ro")
+	how := "become"
+	if len(p.secrets) > 0 {
+		args, how = append(args, "-i"), "unwrap"
+		j.stdin, _ = json.Marshal(p.secrets)
+	}
+	argv = append([]string{helperInside, how}, argv...)
+	j.argv = slices.Concat(args, []string{p.id}, argv)
+	return j
 }
 
 // hasInit tells whether Podman has its small first process.
@@ -395,14 +428,15 @@ func stopper(name string) func(time.Duration) {
 
 func (p *podman) command(argv []string) job {
 	if p.st.Spec.Shell {
-		argv = waiting
+		argv = []string{helperInside, "hold", heldInside}
 	}
 	argv, err := p.script(argv, "/offlap/script")
 	if err != nil {
 		p.note("%v", err)
 	}
-	args, env := p.arguments(p.name(), p.st.Spec.Dir, argv)
-	return job{argv: args, env: env, dir: "/", memory: p.st.Spec.Memory, kill: stopper(p.name())}
+	j := p.container(p.name(), p.st.Spec.Dir, argv)
+	j.memory = p.st.Spec.Memory
+	return j
 }
 
 func (p *podman) files() (string, error) { return p.slot.files(), nil }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -127,11 +128,11 @@ func (s *supervisor) carry(ctx context.Context) (outcome string, code int, err e
 	if s.slot, err = s.home.take(spec.Project); err != nil {
 		return "", -1, err
 	}
-	if err := s.slot.lay(s.home.blobs(), spec); err != nil {
+	if err := s.slot.lay(s.home, spec); err != nil {
 		return "", -1, err
 	}
 	s.placeData()
-	defer s.tunnels.close()
+	defer func() { s.tunnels.close() }()
 	if err := s.openTunnels(); err != nil {
 		return "", -1, err
 	}
@@ -154,7 +155,7 @@ func (s *supervisor) carry(ctx context.Context) (outcome string, code int, err e
 
 	j := eng.command(spec.Argv)
 	j.log, j.unit = s.home.run(s.id, "output.log"), "offlap-"+s.id+".scope"
-	j.cpus, j.report = spec.CPUs, s.report
+	j.cpus, j.report, j.guest = spec.CPUs, s.report, spec.Shell
 	j.time, j.silence = time.Duration(spec.Time)*time.Second, time.Duration(spec.Silence)*time.Second
 	if spec.CPUs > 0 && !s.scoped && !spec.InPodman() {
 		s.note("this server cannot limit processors for a run outside Podman")
@@ -220,10 +221,10 @@ func (s *supervisor) collect(eng engine) error {
 	if err != nil {
 		return err
 	}
-	found, missing, err := files.Collect(dir, s.home.run(s.id, "results"), spec.Get)
+	found, notes, err := files.Collect(dir, s.home.run(s.id, "results"), spec.Get)
 	s.st.Results = found
-	for _, p := range missing {
-		s.note("no file matches %q, nothing to bring back for it", p)
+	for _, n := range notes {
+		s.note("%s", n)
 	}
 	if err != nil {
 		return fmt.Errorf("results of the run: %w", err)
@@ -260,6 +261,10 @@ func (h Home) take(project string) (*slot, error) {
 			return nil, err
 		}
 		l, err := lock(filepath.Join(dir, "lock"), syscall.LOCK_EX|syscall.LOCK_NB)
+		if errors.Is(err, fs.ErrNotExist) { // the cleaning took it at this moment
+			n--
+			continue
+		}
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			continue
 		}
@@ -280,7 +285,8 @@ var kept = []string{".venv", "venv", "node_modules", ".tox", ".nox", "target", "
 	".pytest_cache", "__pycache__"}
 
 // lay puts the files of the run into the slot.
-func (s *slot) lay(store files.Store, spec *wire.Spec) error {
+func (s *slot) lay(h Home, spec *wire.Spec) error {
+	store := h.blobs()
 	m, err := store.Manifest(spec.Manifest)
 	if err != nil {
 		return fmt.Errorf("the list of files is gone from the server: %w", err)
@@ -290,8 +296,13 @@ func (s *slot) lay(store files.Store, spec *wire.Spec) error {
 		was, _ = store.Manifest(s.state.Manifest)
 	}
 	next := slotState{Run: spec.ID, Prepared: s.state.Prepared}
+	keep := files.NewGlobs(append(spec.Keep, kept...))
+	if was == nil {
+		// Nobody knows which of the files there are old ones of the project.
+		keep, next.Prepared = nil, ""
+	}
 	if spec.Fresh {
-		if err := files.Remove(s.files()); err != nil {
+		if err := h.wipe(s.files()); err != nil {
 			return err
 		}
 		was, next.Prepared = nil, ""
@@ -300,9 +311,9 @@ func (s *slot) lay(store files.Store, spec *wire.Spec) error {
 	if err := s.save(); err != nil {
 		return err
 	}
-	if err := store.Layout(s.files(), m, was, files.NewGlobs(append(spec.Keep, kept...))); err != nil {
+	if err := store.Layout(s.files(), m, was, keep); err != nil {
 		// What a command left there can be closed for us; start with an empty directory.
-		if e := files.Remove(s.files()); e != nil {
+		if e := h.wipe(s.files()); e != nil {
 			return errors.Join(err, e)
 		}
 		s.state.Prepared = ""

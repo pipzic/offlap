@@ -33,6 +33,7 @@ func Serve(h Home) error {
 	if err := os.MkdirAll(h.path("runs"), 0o700); err != nil {
 		return err
 	}
+	h.touchSelf()
 	fmt.Println(wire.Magic, runtime.GOOS)
 	// Tells `awake` that somebody is here.
 	if l, err := lock(h.path("serving.lock"), syscall.LOCK_SH); err == nil {
@@ -51,6 +52,14 @@ func Serve(h Home) error {
 			defer st.Close()
 			h.answer(st)
 		}()
+	}
+}
+
+// touchSelf marks this helper as used, so that the cleaning leaves it.
+func (h Home) touchSelf() {
+	if self, err := os.Executable(); err == nil {
+		now := time.Now()
+		os.Chtimes(self, now, now)
 	}
 }
 
@@ -142,7 +151,7 @@ func (h Home) have(manifest string) bool {
 	if err != nil {
 		return false
 	}
-	return store.Use(manifest) && len(h.missing(m)) == 0
+	return store.Use(manifest, -1) && len(h.missing(m)) == 0
 }
 
 func (h Home) missing(m files.Manifest) []wire.Want {
@@ -153,7 +162,7 @@ func (h Home) missing(m files.Manifest) []wire.Want {
 			continue
 		}
 		seen[f.Hash] = true
-		if !store.Use(f.Hash) {
+		if !store.Use(f.Hash, f.Size) {
 			want = append(want, wire.Want{Hash: f.Hash, Offset: store.Offset(f.Hash)})
 		}
 	}
@@ -192,9 +201,13 @@ func (h Home) start(q wire.StartRequest) (*wire.Status, error) {
 	if st, err := h.load(spec.ID); err == nil {
 		return st, nil
 	}
+	if len(spec.Argv) == 0 && spec.Script == "" {
+		return nil, wire.Errorf(wire.KindBad, "there is no command to run")
+	}
 	if err := fit(&spec); err != nil {
 		return nil, err
 	}
+	h.bury()
 	if spec.InPodman() && runtime.GOOS == "darwin" {
 		return nil, wire.Errorf(wire.KindBad, "containers of a Mac run in the virtual machine of Podman")
 	}
@@ -204,16 +217,17 @@ func (h Home) start(q wire.StartRequest) (*wire.Status, error) {
 			return nil, wire.Errorf(wire.KindBad, "Podman is not installed on this server; see: offlap setup")
 		}
 	}
-	if !h.have(spec.Manifest) {
-		return nil, wire.Errorf(wire.KindBad, "the files of the project are not on the server")
-	}
-	for _, d := range spec.Data {
-		if err := h.layData(d); err != nil {
-			return nil, err
-		}
-	}
 	st := wire.Status{Spec: spec, State: wire.Queued, Created: time.Now()}
 	err := h.locked(func() error {
+		// From here on the files are safe: the cleaning looks at the runs there are.
+		for _, d := range spec.Data {
+			if err := h.layData(d, &spec); err != nil {
+				return err
+			}
+		}
+		if !h.have(spec.Manifest) {
+			return wire.Errorf(wire.KindChanged, "the files of the project are not on the server any more")
+		}
 		if ahead := turn(h.active(), &st); q.NoWait && len(ahead) > 0 {
 			return wire.Errorf(wire.KindBusy, "the server is busy with %v", ahead)
 		}
@@ -273,8 +287,12 @@ func (h Home) supervise(id string, secrets map[string]string) error {
 
 func (h Home) stop(id string) (*wire.Status, error) {
 	st, err := h.load(id)
-	if err != nil || st.State == wire.Done {
-		return st, err
+	if err != nil {
+		return nil, err
+	}
+	if st.State == wire.Done {
+		h.bury()
+		return st, nil
 	}
 	if err := os.WriteFile(h.run(id, "stop"), nil, 0o600); err != nil {
 		return nil, err
@@ -311,34 +329,31 @@ func (h Home) watch(st *wire.Stream, id string) {
 }
 
 func (h Home) logs(out *wire.Stream, q wire.LogsRequest) {
-	st, err := h.load(q.ID)
+	_, err := h.load(q.ID)
 	var re *regexp.Regexp
 	if err == nil && q.Grep != "" {
 		if re, err = regexp.Compile(q.Grep); err != nil {
 			err = wire.Errorf(wire.KindBad, "%v", err)
 		}
 	}
-	if out.Answer(st, err) != nil || err != nil {
-		return
-	}
 	name := "output.log"
 	if q.Prepare {
 		name = "prepare.log"
 	}
 	path := h.run(q.ID, name)
-	switch {
-	case re != nil:
-		grep(out, path, re, q.Context, q.Tail)
-	case q.Tail > 0:
-		f, err := os.Open(path)
-		if err != nil {
-			return
+	if q.Tail > 0 && re == nil {
+		q.Offset = 0
+		if f, err := os.Open(path); err == nil {
+			q.Offset = tail(f, q.Tail)
+			f.Close()
 		}
-		defer f.Close()
-		at := tail(f, q.Tail)
-		f.Seek(at, io.SeekStart)
-		io.Copy(out, f)
-	default:
+	}
+	if out.Answer(wire.LogsReply{At: q.Offset}, err) != nil || err != nil {
+		return
+	}
+	if re != nil {
+		grep(out, path, re, q.Context, q.Tail)
+	} else {
 		h.stream(out, path, q)
 	}
 	out.Flush()

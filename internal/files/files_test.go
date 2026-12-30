@@ -112,6 +112,15 @@ func TestLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("a=1 d=3 e/f=4 node_modules/m=kept")
+	// A file that is gone from the project goes also from a directory that is kept.
+	three := Manifest{file("a", "1"), file("node_modules/ours", "5"), file("node_modules/deep/ours", "6")}
+	if err := s.Layout(dir, three, two, keep); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Layout(dir, one[:1], three, keep); err != nil {
+		t.Fatal(err)
+	}
+	check("a=1 node_modules/m=kept")
 	if err := s.Layout(dir, Manifest{file("../out", "x")}, nil, nil); err == nil {
 		t.Error("a path outside the directory was taken")
 	}
@@ -123,12 +132,47 @@ func TestCollect(t *testing.T) {
 		os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755)
 		os.WriteFile(filepath.Join(dir, p), []byte(p), 0o644)
 	}
-	found, unmatched, err := Collect(dir, to, []string{"dist", "*.xml", "no/*"})
+	found, notes, err := Collect(dir, to, []string{"dist", "*.xml", "no/*"})
 	var got []string
 	for _, f := range found {
 		got = append(got, f.Path)
 	}
-	if err != nil || strings.Join(got, " ") != "dist/a dist/x/b r.xml" || strings.Join(unmatched, " ") != "no/*" {
-		t.Errorf("%v %v %v", got, unmatched, err)
+	if err != nil || strings.Join(got, " ") != "dist/a dist/x/b r.xml" || len(notes) != 1 || !strings.Contains(notes[0], `"no/*"`) {
+		t.Errorf("%v %v %v", got, notes, err)
+	}
+	// A closed directory nobody asked for does not spoil the rest, one that was asked for is told of.
+	os.Mkdir(filepath.Join(dir, "closed"), 0)
+	defer os.Chmod(filepath.Join(dir, "closed"), 0o700)
+	if os.Getuid() == 0 {
+		return
+	}
+	found, notes, err = Collect(dir, t.TempDir(), []string{"r.xml"})
+	if err != nil || len(found) != 1 || len(notes) != 0 {
+		t.Errorf("%v %v %v", found, notes, err)
+	}
+	if _, notes, err = Collect(dir, t.TempDir(), []string{"closed"}); err != nil || len(notes) == 0 {
+		t.Errorf("%v %v", notes, err)
+	}
+}
+
+func TestMove(t *testing.T) {
+	s, dir := Store{t.TempDir()}, filepath.Join(t.TempDir(), "data")
+	defer Remove(dir)
+	var m Manifest
+	for _, p := range []string{"a", "d/same", "d/same2", "d/needed"} {
+		text := strings.TrimSuffix(p, "2")
+		hash := HashBytes([]byte(text))
+		s.Put(hash, 0, int64(len(text)), strings.NewReader(text))
+		m = append(m, wire.File{Path: p, Hash: hash, Size: int64(len(text)), Mode: 0o600, Time: time.Unix(1e9, 0).UnixNano()})
+	}
+	if err := s.Move(dir, m, map[string]bool{m[3].Hash: true}); err != nil {
+		t.Fatal(err)
+	}
+	if s.Has(m[0].Hash) || !s.Has(m[3].Hash) || !m.Intact(dir) {
+		t.Errorf("store %v %v, intact %v", s.Has(m[0].Hash), s.Has(m[3].Hash), m.Intact(dir))
+	}
+	os.WriteFile(filepath.Join(dir, "more"), nil, 0o600)
+	if m.Intact(dir) {
+		t.Error("a file more was not seen")
 	}
 }

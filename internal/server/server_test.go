@@ -18,6 +18,11 @@ func TestTurn(t *testing.T) {
 	run := func(id, state string, share float64, age time.Duration) wire.Status {
 		return wire.Status{Spec: wire.Spec{ID: id, Memory: int64(share * float64(room()))}, State: state, Created: now.Add(-age)}
 	}
+	usual := func(id string) wire.Spec {
+		s := wire.Spec{ID: id}
+		fit(&s)
+		return s
+	}
 	for _, c := range []struct {
 		name   string
 		active []wire.Status
@@ -26,6 +31,7 @@ func TestTurn(t *testing.T) {
 	}{
 		{"alone", nil, 1, ""},
 		{"fits beside another", []wire.Status{run("a", wire.Running, 0.5, 1)}, 0.4, ""},
+		{"two without a limit of their own", []wire.Status{{Spec: usual("a"), State: wire.Running}}, float64(usual("b").Memory) / float64(room()), ""},
 		{"does not fit", []wire.Status{run("a", wire.Running, 0.5, 1)}, 0.6, "a"},
 		{"preparing counts", []wire.Status{run("a", wire.Preparing, 0.5, 1)}, 0.6, "a"},
 		{"small ones do not overtake", []wire.Status{run("a", wire.Running, 0.5, 2), run("b", wire.Queued, 0.9, 1)}, 0.1, "b"},
@@ -89,7 +95,7 @@ func TestTidy(t *testing.T) {
 	}
 	run := func(id, state string, when time.Time) *os.File {
 		os.MkdirAll(h.run(id), 0o700)
-		writeJSON(h.run(id, "status.json"), &wire.Status{Spec: wire.Spec{ID: id, Project: "p-" + id}, State: state, Created: when})
+		writeJSON(h.run(id, "status.json"), &wire.Status{Spec: wire.Spec{ID: id, Project: "p-" + id}, State: state, Created: old, Finished: when})
 		l, err := lock(h.run(id, "lock"), syscall.LOCK_EX) // as its supervisor does
 		if err != nil {
 			t.Fatal(err)
@@ -118,5 +124,49 @@ func TestTidy(t *testing.T) {
 	want := "runs/anew runs/busy work/p-new/0 cache/p-busy cache/p-new blobs/aa/new data/new"
 	if got := strings.Join(left, " "); got != want {
 		t.Errorf("left %s\nwant %s", got, want)
+	}
+}
+
+func TestSources(t *testing.T) {
+	for text, want := range map[string]string{
+		"FROM a\nCOPY x y /\nRUN z\n":                          "/x /y",
+		"FROM a\nCOPY --from=b x /\n":                          "",
+		"FROM a\nCOPY . /\n":                                   "**",
+		"FROM a\nRUN --mount=type=bind,source=x,target=/x y\n": "**",
+		"FROM a\nCOPY x \\\n# a comment\n y /\n":               "**",
+		"FROM a\r\nCOPY x /\r\n":                               "**",
+	} {
+		if got := strings.Join(sources(text), " "); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+}
+
+// A file of a lock that was removed with its directory locks nothing.
+func TestLockOfRemoved(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "slot")
+	os.Mkdir(dir, 0o700)
+	first, err := lock(filepath.Join(dir, "lock"), syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan error)
+	go func() {
+		l, err := lock(filepath.Join(dir, "lock"), syscall.LOCK_EX)
+		if err == nil {
+			defer l.Close()
+			mine, _ := l.Stat()
+			if now, e := os.Stat(filepath.Join(dir, "lock")); e != nil || !os.SameFile(mine, now) {
+				err = os.ErrInvalid
+			}
+		}
+		got <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	os.Rename(dir, dir+".away")
+	os.Mkdir(dir, 0o700)
+	first.Close()
+	if err := <-got; err != nil {
+		t.Error(err)
 	}
 }

@@ -23,6 +23,12 @@ func main() {
 		server.Awake(h)
 	case "hold":
 		err = server.Hold(args[1])
+	case "become":
+		server.Become(os.Args[2:])
+	case "unwrap":
+		server.Unwrap(os.Args[2:])
+	case "enter":
+		err = server.Enter(args[1])
 	case "attach":
 		err = server.Attach(h, args[1])
 	case "env":

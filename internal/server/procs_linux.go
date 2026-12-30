@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -13,6 +14,26 @@ import (
 const adopts = true
 
 func adopt() { unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) }
+
+// used is the memory of a process, with a fair part of what it shares with others.
+func used(p proc) int64 {
+	if kb := keyed(fmt.Sprintf("/proc/%d/smaps_rollup", p.pid), "Pss:"); kb > 0 {
+		return kb << 10
+	}
+	return p.memory
+}
+
+// marked finds the processes of a run by the variable all its commands have: a program that left its
+// parent at once was never seen in the tree.
+func marked(id string) (found []proc) {
+	mark := []byte("OFFLAP_RUN=" + id + "\x00")
+	for _, p := range processes() {
+		if env, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", p.pid)); err == nil && bytes.Contains(env, mark) {
+			found = append(found, p)
+		}
+	}
+	return found
+}
 
 func processes() []proc {
 	entries, _ := os.ReadDir("/proc")

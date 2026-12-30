@@ -62,6 +62,33 @@ func TestContainer(t *testing.T) {
 	}
 }
 
+// Podman keeps the settings of a container on the disk; a secret is not among them.
+func TestContainerSecret(t *testing.T) {
+	b := newPodmanBox(t)
+	b.env = append(b.env, "TOKEN=hidden-value-2")
+	id := strings.TrimSpace(b.ok("run", "-d", "--image", image, "--memory", "100M", "--secret", "TOKEN", "--", "sh", "-c", "echo $TOKEN | cut -c1-6; cat; sleep 60").out)
+	b.until("the run works", func() bool { return b.ok("logs", id).out == "hidden\n" })
+	out, err := b.onServer("podman inspect offlap-" + id + " | grep -c '[h]idden-value'; ps -axww -o args | grep -c '[h]idden-value'; true")
+	if err != nil || out != "0\n0\n" {
+		t.Errorf("%q %v", out, err)
+	}
+	b.ok("stop", id)
+	b.want(127, "run", "--image", image, "--memory", "100M", "--secret", "TOKEN", "--", "no-such-command")
+	b.want(127, "run", "--image", image, "--memory", "100M", "--", "no-such-command")
+}
+
+// Another user of a container can make files that ours may not touch.
+func TestContainerOtherUser(t *testing.T) {
+	b := newPodmanBox(t)
+	in := []string{"run", "--image", image, "--memory", "100M", "--"}
+	b.ok(append(in, "sh", "-c", "mkdir -p made/deep; touch made/deep/f; chown -R 1234 made; chmod 700 made/deep made")...)
+	if a := b.ok(append(in, "ls")...); a.out != "a.txt\n" {
+		t.Errorf("%q", a.out)
+	}
+	b.ok(append(in, "sh", "-c", "mkdir -p .venv/deep; touch .venv/deep/f; chown -R 1234 .venv; chmod 700 .venv/deep")...)
+	b.ok("clean", "--yes")
+}
+
 func TestContainerfile(t *testing.T) {
 	b := newPodmanBox(t)
 	mark := fmt.Sprint(time.Now().UnixNano())
@@ -127,7 +154,7 @@ func TestContainerLimits(t *testing.T) {
 // A container without its supervisor goes when the next run ends.
 func TestContainerLeft(t *testing.T) {
 	b := newPodmanBox(t)
-	id := strings.TrimSpace(b.ok("run", "-d", "--image", image, "--", "sh", "-c", "echo up; sleep 600").out)
+	id := strings.TrimSpace(b.ok("run", "-d", "--image", image, "--memory", "100M", "--", "sh", "-c", "echo up; sleep 600").out)
 	b.until("the run works", func() bool { return strings.Contains(b.ok("logs", id).out, "up") })
 	if out, err := b.onServer("pkill -KILL -f '[s]upervise " + id + "'"); err != nil {
 		t.Skip("cannot kill the supervisor: ", out, err)

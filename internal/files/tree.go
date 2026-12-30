@@ -1,6 +1,7 @@
 package files
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -63,8 +64,14 @@ func (s Store) Layout(dir string, m, was Manifest, keep Globs) error {
 		}
 	}
 	before := make(map[string]string, len(was))
+	old := map[string]bool{} // kept directories where files of the project were
 	for _, f := range was {
 		before[f.Path] = f.Hash
+		if keep.Match(f.Path) {
+			for d := path.Dir(f.Path); d != "." && !old[d]; d = path.Dir(d) {
+				old[d] = keep.Match(d)
+			}
+		}
 	}
 	there := map[string]bool{}
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -76,13 +83,16 @@ func (s Store) Layout(dir string, m, was Manifest, keep Globs) error {
 			return nil
 		}
 		f, wanted := want[rel]
+		hash, ours := before[rel]
 		switch {
-		case wanted && !d.IsDir() && same(p, f, before):
+		case wanted && ours && !d.IsDir() && hash == f.Hash && same(p, f) && (f.Link != "" || mode(p) == f.Mode):
 			there[rel] = true
 			return nil
 		case d.IsDir() && dirs[rel]:
 			return nil
-		case !wanted && keep.Match(rel):
+		case !wanted && d.IsDir() && old[rel]:
+			return nil // files of the project were in it, look at each
+		case !wanted && !ours && keep.Match(rel):
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -115,10 +125,8 @@ func (s Store) Layout(dir string, m, was Manifest, keep Globs) error {
 	return nil
 }
 
-func same(p string, f wire.File, before map[string]string) bool {
-	if hash, ok := before[f.Path]; !ok || hash != f.Hash {
-		return false
-	}
+// same tells whether the file at p was not touched since it was put there.
+func same(p string, f wire.File) bool {
 	st, err := os.Lstat(p)
 	if err != nil {
 		return false
@@ -127,8 +135,15 @@ func same(p string, f wire.File, before map[string]string) bool {
 		target, err := os.Readlink(p)
 		return err == nil && target == f.Link
 	}
-	return st.Mode().IsRegular() && st.Size() == f.Size && st.ModTime().UnixNano() == f.Time &&
-		uint32(st.Mode().Perm()) == f.Mode
+	return st.Mode().IsRegular() && st.Size() == f.Size && st.ModTime().UnixNano() == f.Time
+}
+
+func mode(p string) uint32 {
+	st, err := os.Lstat(p)
+	if err != nil {
+		return 0
+	}
+	return uint32(st.Mode().Perm())
 }
 
 func (s Store) write(p string, f wire.File) error {
@@ -163,15 +178,23 @@ func Remove(p string) error {
 	return os.RemoveAll(p)
 }
 
-// Collect copies the files of dir that the patterns match into to and describes them.
-func Collect(dir, to string, patterns []string) (found []wire.File, unmatched []string, err error) {
+// Collect copies the files of dir that the patterns match into to and describes them. The notes
+// tell what could not be brought.
+func Collect(dir, to string, patterns []string) (found []wire.File, notes []string, err error) {
 	hit := make([]bool, len(patterns))
-	globs := NewGlobs(rooted(patterns))
+	globs := Rooted(patterns)
 	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		rel, _ := filepath.Rel(dir, p)
+		if errors.Is(err, fs.ErrPermission) && rel != "." {
+			// A command may close what it made, even for us when it was another user in a container.
+			if globs.Match(rel) {
+				notes = append(notes, rel+" is closed for reading, it was not brought back")
+			}
+			return fs.SkipDir
+		}
 		if err != nil || d.IsDir() {
 			return err
 		}
-		rel, _ := filepath.Rel(dir, p)
 		ok := false
 		for i, re := range globs {
 			if re.MatchString(rel) {
@@ -182,6 +205,10 @@ func Collect(dir, to string, patterns []string) (found []wire.File, unmatched []
 			return nil
 		}
 		f, err := Describe(p, rel)
+		if errors.Is(err, fs.ErrPermission) {
+			notes = append(notes, rel+" is closed for reading, it was not brought back")
+			return nil
+		}
 		if err != nil || f == nil {
 			return err
 		}
@@ -198,20 +225,20 @@ func Collect(dir, to string, patterns []string) (found []wire.File, unmatched []
 		return err
 	})
 	for i, ok := range hit {
-		if !ok {
-			unmatched = append(unmatched, patterns[i])
+		if !ok && err == nil {
+			notes = append(notes, fmt.Sprintf("no file matches %q, nothing to bring back for it", patterns[i]))
 		}
 	}
-	return found, unmatched, err
+	return found, notes, err
 }
 
-// rooted makes patterns relative to the project: "dist" is ./dist and not any dist inside.
-func rooted(patterns []string) []string {
+// Rooted makes patterns relative to the project: "dist" is ./dist and not any dist inside.
+func Rooted(patterns []string) Globs {
 	out := make([]string, len(patterns))
 	for i, p := range patterns {
 		out[i] = "/" + strings.TrimPrefix(strings.TrimPrefix(p, "./"), "/")
 	}
-	return out
+	return NewGlobs(out)
 }
 
 // Describe reads what a manifest says about one file. Sockets, devices and the like give nil.
@@ -250,12 +277,14 @@ func Size(dir string) (sum int64) {
 	return sum
 }
 
-// Move makes a tree of the files of the manifest and takes them out of the store: big files are
-// not kept twice. Nobody is meant to write to them; Intact finds out when somebody did.
-func (s Store) Move(dir string, m Manifest) error {
+// Move makes a tree of the files of the manifest and takes them out of the store, so that big
+// files are not kept twice; those that needed names stay there. Nobody is meant to write to the
+// tree; Intact finds out when somebody did.
+func (s Store) Move(dir string, m Manifest, needed map[string]bool) error {
 	if err := m.Check(); err != nil {
 		return err
 	}
+	var dirs []string
 	first := map[string]string{}
 	for _, f := range m {
 		p := filepath.Join(dir, f.Path)
@@ -271,34 +300,60 @@ func (s Store) Move(dir string, m Manifest) error {
 		if !valid(f.Hash) {
 			return fmt.Errorf("bad hash of %q", f.Path)
 		}
+		from, again := first[f.Hash]
+		if !again {
+			from = s.path(f.Hash)
+		}
 		var err error
-		if twin, ok := first[f.Hash]; ok {
-			err = Copy(twin, p)
+		if again || needed[f.Hash] {
+			err = Copy(from, p)
 		} else {
-			err = os.Rename(s.path(f.Hash), p)
+			err = os.Rename(from, p)
 			first[f.Hash] = p
 		}
 		if err != nil {
+			return err
+		}
+		if err := os.Chmod(p, 0o444|fs.FileMode(f.Mode)&0o111); err != nil {
 			return err
 		}
 		t := time.Unix(0, f.Time)
 		if err := os.Chtimes(p, t, t); err != nil {
 			return err
 		}
-		if err := os.Chmod(p, 0o444|fs.FileMode(f.Mode)&0o111); err != nil {
+	}
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && p != dir { // the time of the top one tells when it was used
+			dirs = append(dirs, p)
+		}
+		return err
+	})
+	for _, d := range dirs {
+		if err := os.Chmod(d, 0o555); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// Intact tells whether the files that Move put there are as they were.
+// Intact tells whether the tree that Move made is as it was, with nothing more in it.
 func (m Manifest) Intact(dir string) bool {
+	want := make(map[string]wire.File, len(m))
 	for _, f := range m {
-		st, err := os.Lstat(filepath.Join(dir, f.Path))
-		if err != nil || f.Link == "" && (st.Size() != f.Size || st.ModTime().UnixNano() != f.Time) {
-			return false
-		}
+		want[f.Path] = f
 	}
-	return true
+	n := 0
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		f, ok := want[rel]
+		if !ok || !same(p, f) {
+			return fs.ErrInvalid
+		}
+		n++
+		return nil
+	})
+	return err == nil && n == len(m)
 }

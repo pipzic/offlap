@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -51,21 +52,75 @@ var goodName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,120}$`)
 
 // lock waits for the lock file; shared locks do not exclude each other. Closing the file unlocks.
 func lock(path string, how int) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		return nil, err
-	}
 	for {
-		err = syscall.Flock(int(f.Fd()), how)
-		if err != syscall.EINTR {
-			break
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		for {
+			err = syscall.Flock(int(f.Fd()), how)
+			if err != syscall.EINTR {
+				break
+			}
+		}
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		// The file may have been removed with its directory while we waited: then it locks nothing.
+		mine, err := f.Stat()
+		if now, e := os.Stat(path); err == nil && e == nil && os.SameFile(mine, now) {
+			return f, nil
+		}
+		f.Close()
+		if !isDir(filepath.Dir(path)) {
+			return nil, fs.ErrNotExist
 		}
 	}
-	if err != nil {
-		f.Close()
-		return nil, err
+}
+
+// wipe removes a tree. What another user of a container made there goes with the help of Podman.
+func (h Home) wipe(p string) error {
+	err := files.Remove(p)
+	if err != nil && errors.Is(err, fs.ErrPermission) {
+		if _, e := podmanOut("unshare", "rm", "-rf", "--", p); e == nil {
+			return nil
+		}
 	}
-	return f, nil
+	return err
+}
+
+// away takes a tree out of its place at once, so that nobody finds a half of it there.
+func (h Home) away(p string) error {
+	gone := p + goneMark + strconv.FormatInt(time.Now().UnixNano(), 36)
+	if err := os.Rename(p, gone); err != nil {
+		return err
+	}
+	return h.wipe(gone)
+}
+
+const goneMark = ".gone-"
+
+// needed are the files that active runs still take from the store.
+func (h Home) needed(more ...string) map[string]bool {
+	all := map[string]bool{}
+	add := func(manifest string) {
+		if all[manifest] || manifest == "" {
+			return
+		}
+		all[manifest] = true
+		m, _ := h.blobs().Manifest(manifest)
+		for _, f := range m {
+			all[f.Hash] = true
+		}
+	}
+	for _, m := range more {
+		add(m)
+	}
+	for _, st := range h.active() {
+		add(st.Spec.Manifest)
+	}
+	return all
 }
 
 // alive tells whether the supervisor of the run holds its lock.
@@ -122,7 +177,9 @@ func (h Home) load(id string) (*wire.Status, error) {
 	if st.State != wire.Done && !alive && time.Since(st.Created) > 10*time.Second {
 		st.Message = "the server was restarted or the supervisor of the run was killed (it was " + st.State + ")"
 		st.State, st.Outcome = wire.Done, wire.Lost
-		st.Finished = st.LastOutput
+		if st.Finished = st.LastOutput; st.Finished.IsZero() {
+			st.Finished = st.Created
+		}
 	}
 	return &st, nil
 }

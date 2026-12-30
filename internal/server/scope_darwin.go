@@ -30,3 +30,5 @@ func stayAwake() (pid int) {
 }
 
 func killTogether() {}
+
+func endUnit(string) {}

@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -26,6 +27,17 @@ func number(name string) int64 {
 }
 
 func main() {
+	// Beside that it is a program that leaves its parent at once, as daemons do.
+	if len(os.Args) == 3 && os.Args[1] == "leave" {
+		c := exec.Command(os.Args[0], "stay", os.Args[2])
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		c.Start()
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "stay" {
+		time.Sleep(time.Minute)
+		return
+	}
 	if down := os.Getenv("OFFLAP_TEST_DOWN"); down != "" {
 		if _, err := os.Stat(down); err == nil {
 			fmt.Fprintln(os.Stderr, "ssh: connect to host test port 22: Network is unreachable")

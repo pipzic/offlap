@@ -80,6 +80,11 @@ func (h Home) existing() string {
 }
 
 func online() bool {
+	if runtime.GOOS == "darwin" {
+		// Asks the system for a way there and connects to nothing: firewalls of a Mac show a question
+		// for every new version of the helper that does.
+		return strings.HasPrefix(output("/usr/sbin/scutil", "-r", "github.com"), "Reachable")
+	}
 	for _, a := range []string{"github.com:443", "1.1.1.1:443"} {
 		if c, err := net.DialTimeout("tcp", a, 3*time.Second); err == nil {
 			c.Close()

@@ -16,7 +16,7 @@ func room() int64 {
 // fit completes the limits of a run and refuses what the server can never give.
 func fit(spec *wire.Spec) error {
 	if spec.Memory == 0 {
-		spec.Memory = totalMemory() / 2
+		spec.Memory = room() / 2 // two such runs fit together
 	}
 	for i := range spec.Services {
 		if spec.Services[i].Memory == 0 {

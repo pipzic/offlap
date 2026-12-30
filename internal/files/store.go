@@ -62,9 +62,18 @@ func (s Store) Has(hash string) bool {
 	return err == nil
 }
 
-// Use marks a file as needed, so that the cleaning leaves it.
-func (s Store) Use(hash string) bool {
+// Use marks a file as needed, so that the cleaning leaves it. A file of another size is what a loss
+// of power left; it goes.
+func (s Store) Use(hash string, size int64) bool {
 	if !valid(hash) {
+		return false
+	}
+	st, err := os.Stat(s.path(hash))
+	if err != nil {
+		return false
+	}
+	if size >= 0 && st.Size() != size {
+		os.Remove(s.path(hash))
 		return false
 	}
 	now := time.Now()
@@ -82,6 +91,10 @@ func (s Store) Manifest(hash string) (Manifest, error) {
 	data, err := s.Read(hash)
 	if err != nil {
 		return nil, err
+	}
+	if HashBytes(data) != hash {
+		os.Remove(s.path(hash))
+		return nil, fmt.Errorf("the list of files %s is damaged", hash)
 	}
 	var m Manifest
 	return m, json.Unmarshal(data, &m)

@@ -63,13 +63,24 @@ func (t *tree) list() (found []proc, memory int64) {
 		}
 	}
 	for _, p := range all {
+		if in[p.pid] && p.dead && p.ppid == self && p.pid != t.root && t.seen[p.pid] == p.start && p.pgid != syscall.Getpgrp() {
+			// A program that left its parent is ours now. Until somebody takes note of its end, it
+			// looks alive to those who wait for it.
+			syscall.Wait4(p.pid, nil, syscall.WNOHANG, nil)
+		}
 		if in[p.pid] && !p.dead && p.pid != self {
 			t.seen[p.pid] = p.start
 			found = append(found, p)
-			memory += p.memory
+			memory += used(p)
 		}
 	}
 	return found, memory
+}
+
+func (t *tree) join(more []proc) {
+	for _, p := range more {
+		t.seen[p.pid] = p.start
+	}
 }
 
 // end stops the whole tree: politely first, by force after the grace time.

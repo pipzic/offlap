@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -27,20 +28,23 @@ func (h Home) tidy() {
 		return
 	}
 	defer l.Close()
+	h.bury()
 	old := time.Now().Add(-keepTime)
 	runs := h.list()
+	// A long run is old by its start and new by its end, and only the end matters.
+	sort.SliceStable(runs, func(i, j int) bool { return runs[i].Finished.After(runs[j].Finished) })
 	for i, st := range runs {
-		if st.State == wire.Done && (i >= keepRuns || st.Created.Before(old)) {
-			files.Remove(h.run(st.Spec.ID))
+		if st.State == wire.Done && (i >= keepRuns && time.Since(st.Finished) > time.Hour || st.Finished.Before(old)) {
+			h.wipe(h.run(st.Spec.ID))
 		}
 	}
 	h.slots(func(dir string, used time.Time) {
 		if used.Before(old) {
-			files.Remove(dir)
+			h.away(dir)
 		}
 	})
 	if isDir(h.path("images")) { // Podman was used here
-		if names := h.leftovers(); len(names) > 0 {
+		if names := h.leftovers(""); len(names) > 0 {
 			discard(names...)
 		}
 	}
@@ -55,7 +59,7 @@ func (h Home) tidy() {
 	}
 	h.slots(func(dir string, used time.Time) {
 		if low() && time.Since(used) > time.Hour {
-			files.Remove(dir)
+			h.away(dir)
 		}
 	})
 	if low() {
@@ -66,8 +70,8 @@ func (h Home) tidy() {
 		h.dropImages(day)
 	}
 	for i := len(runs) - 1; i >= 0 && low(); i-- {
-		if st := runs[i]; st.State == wire.Done && time.Since(st.Created) > 24*time.Hour {
-			files.Remove(h.run(st.Spec.ID))
+		if st := runs[i]; st.State == wire.Done && time.Since(st.Finished) > 24*time.Hour {
+			h.wipe(h.run(st.Spec.ID))
 		}
 	}
 }
@@ -76,6 +80,10 @@ func (h Home) tidy() {
 func (h Home) slots(f func(dir string, used time.Time)) {
 	dirs, _ := filepath.Glob(h.path("work", "*", "*"))
 	for _, dir := range dirs {
+		if strings.Contains(filepath.Base(dir), goneMark) {
+			h.wipe(dir) // somebody was stopped while removing it
+			continue
+		}
 		l, err := lock(filepath.Join(dir, "lock"), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err != nil {
 			continue
@@ -99,7 +107,7 @@ func (h Home) dropCaches(before time.Time) {
 	list, _ := os.ReadDir(h.path("cache"))
 	for _, d := range list {
 		if st, err := d.Info(); err == nil && st.ModTime().Before(before) && !used[d.Name()] {
-			files.Remove(h.path("cache", d.Name()))
+			h.wipe(h.path("cache", d.Name()))
 		}
 	}
 }
@@ -116,14 +124,15 @@ func (h Home) dropData(before time.Time) {
 	for _, d := range list {
 		name, _, _ := strings.Cut(d.Name(), ".")
 		if st, err := d.Info(); err == nil && st.ModTime().Before(before) && !used[name] {
-			files.Remove(h.path("data", d.Name()))
+			h.away(h.path("data", d.Name()))
 		}
 	}
 }
 
 func (h Home) dropBlobs(before time.Time) {
+	needed := h.needed()
 	filepath.WalkDir(h.path("blobs"), func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || needed[d.Name()] {
 			return nil
 		}
 		if st, err := d.Info(); err == nil && st.ModTime().Before(before) {
@@ -156,14 +165,22 @@ func (h Home) clean(r wire.CleanRequest) (*wire.CleanReply, error) {
 		}
 		return nil, wire.Errorf(wire.KindBusy, "runs are still going: %s; wait for them or stop them first", strings.Join(ids, ", "))
 	}
+	h.bury()
 	reply := &wire.CleanReply{}
+	var failed error
 	drop := func(what, p string) {
 		n := files.Size(p)
 		reply.Bytes += n
 		reply.What = append(reply.What, fmt.Sprintf("%s (%s)", what, size(n)))
 		if !r.DryRun {
-			files.Remove(p)
+			if err := h.wipe(p); err != nil && failed == nil {
+				failed = fmt.Errorf("%s is not removed: %w", what, err)
+			}
 		}
+	}
+	busy := map[string]bool{".users": true}
+	for _, st := range h.active() {
+		busy[st.Spec.Project] = true
 	}
 	mine := func(project string) bool { return r.Project == "" || r.Project == project }
 	pod := false
@@ -175,12 +192,16 @@ func (h Home) clean(r wire.CleanRequest) (*wire.CleanReply, error) {
 	}
 	h.slots(func(dir string, _ time.Time) {
 		if p := filepath.Base(filepath.Dir(dir)); mine(p) {
-			drop("work directory of "+p, dir)
+			if r.DryRun {
+				drop("work directory of "+p, dir)
+			} else if gone := dir + goneMark + "clean"; os.Rename(dir, gone) == nil {
+				drop("work directory of "+p, gone)
+			}
 		}
 	})
 	caches, _ := filepath.Glob(h.path("cache", "*"))
 	for _, dir := range caches {
-		if p := filepath.Base(dir); mine(p) && p != ".users" {
+		if p := filepath.Base(dir); mine(p) && !busy[p] {
 			pod = true
 			drop("caches of "+p, dir)
 		}
@@ -188,14 +209,12 @@ func (h Home) clean(r wire.CleanRequest) (*wire.CleanReply, error) {
 	if pod || r.All {
 		h.cleanPodman(r, reply)
 	}
-	if r.Project == "" {
+	if r.All {
 		drop("data", h.path("data"))
 		drop("files of projects", h.path("blobs"))
-	}
-	if r.All {
 		drop("all the rest of offlap", string(h))
 	}
-	return reply, nil
+	return reply, failed
 }
 
 func (h Home) cleanPodman(r wire.CleanRequest, reply *wire.CleanReply) {
@@ -203,7 +222,7 @@ func (h Home) cleanPodman(r wire.CleanRequest, reply *wire.CleanReply) {
 	if output("podman", "version", "--format", "{{.Client.Version}}") == "" {
 		return
 	}
-	for _, name := range h.leftovers() {
+	for _, name := range h.leftovers("") {
 		reply.What = append(reply.What, "container "+name)
 		if !r.DryRun {
 			discard(name)

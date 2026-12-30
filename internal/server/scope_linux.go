@@ -141,6 +141,9 @@ func (s *scope) end() {
 	}
 }
 
+// endUnit stops a scope whose supervisor is gone.
+func endUnit(unit string) { systemctl("kill", "--signal=KILL", unit).Run() }
+
 func (s *scope) pids() (pids []int) {
 	filepath.WalkDir(s.dir, func(p string, d os.DirEntry, err error) error {
 		if err == nil && d.Name() == "cgroup.procs" {
@@ -166,7 +169,7 @@ func keyed(p, key string) int64 {
 	data, _ := os.ReadFile(p)
 	for line := range strings.Lines(string(data)) {
 		if v, ok := strings.CutPrefix(line, key+" "); ok {
-			n, _ := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			n, _ := strconv.ParseInt(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v), "kB")), 10, 64)
 			return n
 		}
 	}
