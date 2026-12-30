@@ -80,12 +80,16 @@ func podmanCall(ctx context.Context, args ...string) (string, error) {
 
 // discard removes containers. When memory ran out, the process Podman watches a container with died
 // too; then Podman fails once, writes down that the container is over and removes it next time.
-func discard(names ...string) {
-	for range 3 {
-		if _, err := podmanOut(append([]string{"rm", "-f", "-i", "-t", "0"}, names...)...); err == nil {
-			return
+func discard(names ...string) (err error) {
+	for n := range 10 {
+		if n > 1 { // a slow machine may still be busy with the end of the container
+			time.Sleep(300 * time.Millisecond)
+		}
+		if _, err = podmanOut(append([]string{"rm", "-f", "-i", "-t", "0"}, names...)...); err == nil {
+			return nil
 		}
 	}
+	return err
 }
 
 // labels are the marks of a container: its run and the home of offlap it belongs to.
@@ -347,7 +351,7 @@ func images() map[string]string {
 // endBuild ends the step of a build that is going on. Podman takes it for a failure and removes what
 // it has made so far; killed itself, it would leave that on the disk for ever.
 func endBuild(t *tree) {
-	for until := time.Now().Add(grace); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
+	for until := time.Now().Add(2 * grace); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
 		list, _ := t.list()
 		if len(list) == 0 {
 			return
@@ -547,6 +551,8 @@ func (p *podman) command(argv []string) job {
 func (p *podman) files() (string, error) { return p.slot.files(), nil }
 
 func (p *podman) close() {
-	discard(p.name())
+	if err := discard(p.name()); err != nil {
+		p.note("the container is still on the server, a later run removes it: %v", err)
+	}
 	p.stop()
 }

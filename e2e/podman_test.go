@@ -189,12 +189,15 @@ get = ["made", "d"]
 	}
 	// The limit holds for a build too, and an ended build leaves nothing behind.
 	left := func() string {
-		return b.ok("run", "--native", "--memory", "64M", "--", "sh", "-c", "podman ps -a --external | grep Storage | wc -l").out
+		return b.ok("run", "--native", "--memory", "64M", "--", "sh", "-c", "podman ps -a --external | grep Storage | sort").out
 	}
 	before := left()
 	b.write("Containerfile", "FROM "+image+"\nRUN echo one > /one\nRUN echo x | awk '{ while (1) a[i++] = i }'\n")
 	if r := b.json(123, "run", "--memory", "200M", "--json", "test"); r.Outcome != "memory" {
 		t.Errorf("a build over its memory: %+v", r)
+	}
+	if after := left(); after != before {
+		t.Errorf("a build over its memory left something: %q, then %q", before, after)
 	}
 	b.write("Containerfile", "FROM "+image+"\nRUN echo two > /two\nRUN echo waiting; sleep 600\n")
 	id := strings.TrimSpace(b.ok("run", "-d", "test").out)
@@ -202,7 +205,7 @@ get = ["made", "d"]
 	b.ok("stop", id)
 	b.want(123, "wait", id)
 	if after := left(); after != before {
-		t.Errorf("ended builds left something: %q, then %q", before, after)
+		t.Errorf("a stopped build left something: %q, then %q", before, after)
 	}
 }
 
@@ -218,7 +221,7 @@ func TestContainerLimits(t *testing.T) {
 		t.Errorf("memory: %+v", r)
 	}
 	if out, _ := b.onServer("podman ps -a --format {{.Names}}"); strings.Contains(out, r.ID) {
-		t.Errorf("memory ran out and a container is left: %s", out)
+		t.Errorf("memory ran out and a container is left: %s, notes %q", out, r.Notes)
 	}
 	r = b.json(123, in("--memory", "100M", "--time", "2s", "--", "sh", "-c", "trap '' TERM; while :; do echo x; sleep 0.5; done")...)
 	if r.Outcome != "time" {

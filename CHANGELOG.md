@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.1.4 (2026-12-31)
+## 0.1.5 (2026-12-31)
+
+There is no release 0.1.4.
+
 
 - `podman = ["--cap-add=NET_ADMIN", "--device=/dev/net/tun"]` and `--podman=OPTION`: more options of
   `podman run` for tests that need a tunnel, a device or a setting of the kernel.
@@ -10,6 +13,7 @@
 - The end of such a run says that the server had no memory left; it named the limit of the run.
 - offlap brings Podman back by itself when it refuses everything with "invalid internal status".
 - A waiting run names the runs it waits for once, not again with every change of the free memory.
+- A build that comes to its limit of memory leaves nothing behind: the system stops the step, not Podman.
 - The summary tells how much of the memory was files in `tmpfs`.
 - `command` in a task and `run` in a service are answered with the right name of the setting.
 
