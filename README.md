@@ -214,11 +214,12 @@ A command may return one of these numbers itself. With `--json` the field `outco
 
 offlap notices when an AI agent calls it and then prints only the last lines and the result; `--json`
 gives the same as data. [`skills/offlap`](skills/offlap/SKILL.md) is a skill in the open
-[Agent Skills](https://agentskills.io) format, for Claude Code, Codex and others. Copy it to where your
-agent looks for skills, for example:
+[Agent Skills](https://agentskills.io) format. Homebrew brings it along; link it to where your agent
+looks for skills, and it stays up to date with the program:
 
 ```sh
-cp -R "$(brew --prefix offlap)/share/offlap/skills/offlap" ~/.claude/skills/
+ln -s "$(brew --prefix)/share/offlap/skills/offlap" ~/.claude/skills/offlap   # Claude Code
+ln -s "$(brew --prefix)/share/offlap/skills/offlap" ~/.agents/skills/offlap   # Codex
 ```
 
 ## How it works
