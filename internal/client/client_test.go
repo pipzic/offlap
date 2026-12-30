@@ -41,6 +41,20 @@ func TestSettings(t *testing.T) {
 	}
 }
 
+func TestUnknownSetting(t *testing.T) {
+	for text, want := range map[string]string{
+		"[tasks.a]\ncommand = \"x\"\n":  "line 2: unknown setting \"tasks.a.command\"; the command of a task is `run`",
+		"[services.a]\nrun = [\"x\"]\n": "line 2: unknown setting \"services.a.run\"; the command of a service is `command`",
+		"[tasks.a]\nmemry = \"1G\"\n":   "line 2: unknown setting \"tasks.a.memry\"",
+	} {
+		p := &Project{Root: t.TempDir()}
+		os.WriteFile(filepath.Join(p.Root, ProjectFile), []byte(text), 0o644)
+		if err := p.read(); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("%q: %v", text, err)
+		}
+	}
+}
+
 func TestList(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	root := t.TempDir()

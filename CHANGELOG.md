@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `command` in a task and `run` in a service are answered with the right name of the setting.
+
 ## 0.1.3 (2026-12-30)
 
 - What `prepare` made stays for the next run that needs it. Another run of the project without the same

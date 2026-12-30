@@ -126,7 +126,14 @@ func (p *Project) read() error {
 	}
 	if odd := md.Undecoded(); len(odd) > 0 {
 		key := odd[0][len(odd[0])-1]
-		return fmt.Errorf("%s: line %d: unknown setting %q", path, lineOf(string(text), key), odd[0].String())
+		hint := ""
+		switch {
+		case key == "command" && odd[0][0] != "services":
+			hint = "; the command of a task is `run`"
+		case key == "run" && odd[0][0] == "services":
+			hint = "; the command of a service is `command`"
+		}
+		return fmt.Errorf("%s: line %d: unknown setting %q%s", path, lineOf(string(text), key), odd[0].String(), hint)
 	}
 	if f.Run != nil {
 		return fmt.Errorf("%s: `run` belongs to a task: [tasks.test]", path)
