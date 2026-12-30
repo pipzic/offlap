@@ -343,7 +343,10 @@ func (l *Link) Do(ctx context.Context, f func(*wire.Session) error) error {
 				l.Say("the connection with %s is back", l.Server.Name)
 			}
 			down, ever, pause = false, true, time.Second
+			// The connection may be older than ctx and know nothing of its end.
+			stop := context.AfterFunc(ctx, func() { ses.Close() })
 			err = f(ses)
+			stop()
 		}
 		if err != nil && ctx.Err() != nil {
 			return ctx.Err()

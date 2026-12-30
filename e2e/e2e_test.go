@@ -244,6 +244,32 @@ func TestRepeat(t *testing.T) {
 	}
 }
 
+// The files were sent over a connection that is older than the time to wait.
+func TestWait(t *testing.T) {
+	b := newBox(t)
+	for _, how := range [][]string{{"--full"}, {"--short"}, {"--json"}} {
+		args := append([]string{"run", "--wait", "1s"}, how...)
+		a := b.want(121, append(args, "--", "sh", "-c", "echo begun; sleep 30")...)
+		if a.took > 15*time.Second {
+			t.Errorf("%s: --wait 1s took %s", how[0], a.took)
+		}
+		if !strings.Contains(a.out, "begun") {
+			t.Errorf("%s: no output: %q", how[0], a.out)
+		}
+		b.ok("stop", "last")
+	}
+	c := b.command("run", "--", "sleep", "30")
+	begun := time.Now()
+	c.Start()
+	time.Sleep(3 * time.Second)
+	c.Process.Signal(os.Interrupt)
+	c.Wait()
+	if took := time.Since(begun); c.ProcessState.ExitCode() != 121 || took > 15*time.Second {
+		t.Errorf("interrupted: code %d after %s", c.ProcessState.ExitCode(), took)
+	}
+	b.ok("stop", "last")
+}
+
 func TestLaptopGone(t *testing.T) {
 	b := newBox(t)
 	id := strings.TrimSpace(b.ok("run", "-d", "--get", "out/*", "--", "sh", "-c",

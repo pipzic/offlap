@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 (2026-12-30)
+
+- `offlap run --wait` returns when the time is over. It waited for the end of the run, because the
+  connection had been opened before for the files; `offlap wait --wait` was right.
+
 ## 0.1.1 (2026-12-30)
 
 - The limits of a run hold for the build of its Containerfile too. Podman gave every step of a build a
