@@ -35,6 +35,18 @@ func marked(id string) (found []proc) {
 	return found
 }
 
+// pause tells whether this is the process that holds the containers of a user together. Any command of
+// Podman may start it, so it can look like a part of a run, but Podman does not work without it: when
+// it ends together with a container, every later command fails.
+func pause(pid, name string) bool {
+	if name == "podman pause" {
+		return true
+	}
+	args, _ := os.ReadFile("/proc/" + pid + "/cmdline")
+	return name == "catatonit" && bytes.HasSuffix(args, []byte("\x00-P\x00"))
+}
+
+// processes lists what runs on the server, without the pause process of Podman.
 func processes() []proc {
 	entries, _ := os.ReadDir("/proc")
 	page := int64(os.Getpagesize())
@@ -49,8 +61,9 @@ func processes() []proc {
 			continue
 		}
 		// The name in parentheses may hold spaces and parentheses.
-		f := strings.Fields(string(data[bytes.LastIndexByte(data, ')')+1:]))
-		if len(f) < 22 {
+		from, to := bytes.IndexByte(data, '('), bytes.LastIndexByte(data, ')')
+		f := strings.Fields(string(data[to+1:]))
+		if len(f) < 22 || pause(e.Name(), string(data[from+1:to])) {
 			continue
 		}
 		p := proc{pid: pid, start: f[19], dead: f[0] == "Z" || f[0] == "X"}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -202,6 +203,10 @@ get = ["made", "d"]
 func TestContainerLimits(t *testing.T) {
 	b := newPodmanBox(t)
 	in := func(more ...string) []string { return append([]string{"run", "--json", "--image", image}, more...) }
+	if os.Getenv("CI") != "" && !b.real { // nobody else uses this Podman: its first command comes from offlap
+		exec.Command("podman", "system", "migrate").Run()
+		exec.Command("pkill", "-x", "catatonit").Run()
+	}
 	r := b.json(123, in("--memory", "100M", "--", "sh", "-c", "echo start; tail /dev/zero; echo after")...)
 	if r.Outcome != "memory" || len(r.Tail) != 1 {
 		t.Errorf("memory: %+v", r)

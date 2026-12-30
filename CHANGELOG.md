@@ -5,6 +5,9 @@
 - What `prepare` made stays for the next run that needs it. Another run of the project without the same
   `keep` removed it, and offlap still took the environment for ready. It is also made again when a
   command removed a part of it. After the update every environment is made once more.
+- A container over its memory does not break Podman on the server any more. When offlap was the first to
+  use Podman after a login, every later command failed with "invalid internal status", also for others,
+  until `podman system migrate`.
 - `tmpfs = ["/tmp"]` works on the machine itself: `$TMPDIR` is in memory (Linux) and goes away after
   every end of the run. What cannot be in memory there is told of; it was passed over in silence.
 - A run that waits says why: its limit of memory and what the limits of the others leave.
