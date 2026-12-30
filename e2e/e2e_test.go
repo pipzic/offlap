@@ -686,47 +686,51 @@ func TestClean(t *testing.T) {
 	}
 }
 
-func TestShell(t *testing.T) {
-	b := newBox(t)
-	b.want(119, "shell")
-	b.write("offlap.toml", "[env]\nWHO = 'me'\n[tasks.test]\nrun = 'true'\nenv = {WHAT = 'it'}\n")
-	args := []string{"-q", "/dev/null", bin, "shell", "test"}
+// terminal calls offlap in a terminal, types the text after the wait and gives what is on the screen.
+func (b *box) terminal(wait time.Duration, text string, args ...string) string {
+	b.Helper()
+	c := exec.Command("script", append([]string{"-q", "/dev/null", bin}, args...)...)
 	if runtime.GOOS == "linux" {
-		args = []string{"-qec", bin + " shell test", "/dev/null"}
+		c = exec.Command("script", "-qec", bin+" "+strings.Join(args, " "), "/dev/null")
 	}
-	c := exec.Command("script", args...)
 	c.Dir, c.Env = b.dir, append(b.env, "SHELL=/bin/sh")
 	in, err := c.StdinPipe()
 	if err != nil {
-		t.Fatal(err)
+		b.Fatal(err)
 	}
 	var out bytes.Buffer
 	c.Stdout, c.Stderr = &out, &out
 	if err := c.Start(); err != nil {
-		t.Skip(err)
+		b.Skip(err)
 	}
-	time.Sleep(4 * time.Second)
-	fmt.Fprint(in, "echo $((40+2)) $WHO $WHAT; cat a.txt; exit\n")
+	time.Sleep(wait)
+	fmt.Fprint(in, text)
 	done := make(chan error)
 	go func() { done <- c.Wait() }()
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
 		c.Process.Kill()
-		t.Errorf("the shell did not end")
+		b.Errorf("offlap %q did not end", args)
 	}
-	if !strings.Contains(out.String(), "42 me it") || !strings.Contains(out.String(), "hello") {
-		t.Errorf("%q", out.String())
+	return out.String()
+}
+
+func TestShell(t *testing.T) {
+	b := newBox(t)
+	b.want(119, "shell")
+	b.write("offlap.toml", "[env]\nWHO = 'me'\n[tasks.test]\nrun = 'true'\nenv = {WHAT = 'it'}\n")
+	out := b.terminal(4*time.Second, "echo $((40+2)) $WHO $WHAT; cat a.txt; exit\n", "shell", "test")
+	if !strings.Contains(out, "42 me it") || !strings.Contains(out, "hello") {
+		t.Errorf("%q", out)
 	}
 	b.until("the run ends with the shell", func() bool { return b.json(0, "show", "--json").State == "done" })
 	// A shell asks for the same consent as a run.
 	b.write("offlap.toml", "secrets = ['HOME']\n")
-	c = exec.Command("script", args[:len(args)-1]...)
-	if runtime.GOOS == "linux" {
-		c = exec.Command("script", "-qec", bin+" shell", "/dev/null")
-	}
-	c.Dir, c.Env, c.Stdin = b.dir, b.env, strings.NewReader("n\n")
-	if out, _ := c.CombinedOutput(); !strings.Contains(string(out), "HOME of this laptop") || !strings.Contains(string(out), "nothing was started") {
+	if out := b.terminal(time.Second, "n\n", "shell"); !strings.Contains(out, "HOME of this laptop") || !strings.Contains(out, "nothing was started") {
 		t.Errorf("no question: %s", out)
+	}
+	if out := b.terminal(time.Second, "\x03", "run", "true"); !strings.Contains(out, "interrupted") {
+		t.Errorf("Ctrl-C at the question: %s", out)
 	}
 }

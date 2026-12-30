@@ -73,6 +73,10 @@ func TestContainerSecret(t *testing.T) {
 		t.Errorf("%q %v", out, err)
 	}
 	b.ok("stop", id)
+	screen := b.terminal(8*time.Second, "echo $((40+2)) $TOKEN $(pwd); cat a.txt; exit\n", "shell", "--image", image, "--memory", "100M", "--secret", "TOKEN")
+	if !strings.Contains(screen, "42 hidden-value-2 /work") || !strings.Contains(screen, "hello") {
+		t.Errorf("a shell: %q", screen)
+	}
 	b.want(127, "run", "--image", image, "--memory", "100M", "--secret", "TOKEN", "--", "no-such-command")
 	b.want(127, "run", "--image", image, "--memory", "100M", "--", "no-such-command")
 }
