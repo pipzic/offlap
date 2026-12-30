@@ -65,6 +65,8 @@ What it gets
   --exclude PATTERN    do not send these files
   --keep PATTERN       leave these files on the server for the next run
   --cache DIR          directory of the container that stays between runs
+  --tmpfs DIR          directory of the container in memory, for example /tmp for a test database
+                       on a slow disk; its files count as memory of the run
   --fresh              forget what earlier runs left
 
 What comes back

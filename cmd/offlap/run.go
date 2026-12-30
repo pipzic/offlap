@@ -18,7 +18,7 @@ import (
 var viewFlags = []string{"wait=", "s,short", "full", "tail=", "json", "to=", "overwrite"}
 
 var runFlags = parseFlags(append(viewFlags, "on=", "image=", "containerfile=", "native", "platform=", "user=", "dir=",
-	"env=", "secret=", "prepare=", "include=", "exclude=", "keep=", "cache=", "fresh", "get=", "memory=", "cpus=",
+	"env=", "secret=", "prepare=", "include=", "exclude=", "keep=", "cache=", "tmpfs=", "fresh", "get=", "memory=", "cpus=",
 	"time=", "silence=", "d,detach", "no-wait", "script=", "tunnel=", "data=", "git")...)
 
 // parseRun splits the arguments of `run`: flags of offlap, then a task or a command.
@@ -334,6 +334,7 @@ func describe(p *client.Project, o options, task string, rest []string) (set cli
 	set.Exclude = append(set.Exclude, o["exclude"]...)
 	set.Keep = append(set.Keep, o["keep"]...)
 	set.Cache = append(set.Cache, o["cache"]...)
+	set.Tmpfs = append(set.Tmpfs, o["tmpfs"]...)
 	set.Get = append(set.Get, o["get"]...)
 	if task == "" && set.Dir == "" && p.Dir != "." {
 		set.Dir = p.Dir

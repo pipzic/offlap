@@ -8,6 +8,7 @@
 - Runs in containers with rootless Podman: an image or the Containerfile of the project. On a Mac
   they run inside the virtual machine of Podman.
 - `offlap doctor` and `offlap setup` check a server and bring what is missing after a question.
+- Short image names like `python:3` work as with Docker; directories in memory with `tmpfs`.
 - Services beside the tests, tunnels to the laptop, data from outside the project, git history.
 - A shell in the environment of a task.
 - Tasks in `offlap.toml`, an environment that is made once and used again.

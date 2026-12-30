@@ -125,7 +125,7 @@ image = "docker.io/library/postgres:18"
 port  = 5432
 env   = { POSTGRES_PASSWORD = "test" }
 ready = "pg_isready -U postgres"    # without it: somebody listens on the port
-tmpfs = ["/var/lib/postgresql"]     # data in memory
+tmpfs = ["/var/lib/postgresql"]     # data in memory; a task in a container may have it too
 
 [tasks.test]
 run   = "pytest -q"

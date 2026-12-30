@@ -177,6 +177,7 @@ type Spec struct {
 	PrepareInputs []string `json:"prepare_inputs,omitempty"` // files it depends on
 	Keep          []string `json:"keep,omitempty"`           // paths that stay for the next run
 	Cache         []string `json:"cache,omitempty"`          // directories inside the container
+	Tmpfs         []string `json:"tmpfs,omitempty"`          // directories inside the container that are in memory
 	Get           []string `json:"get,omitempty"`            // results to bring back
 	Fresh         bool     `json:"fresh,omitempty"`          // nothing from earlier runs
 

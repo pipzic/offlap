@@ -79,6 +79,10 @@ func TestContainerSecret(t *testing.T) {
 	}
 	b.want(127, "run", "--image", image, "--memory", "100M", "--secret", "TOKEN", "--", "no-such-command")
 	b.want(127, "run", "--image", image, "--memory", "100M", "--", "no-such-command")
+	b.ok("run", "--image", "tianon/true", "--memory", "100M", "--", "/true") // a short name, as Docker takes it
+	if a := b.ok("run", "--image", image, "--memory", "100M", "--tmpfs", "/tmp", "--", "sh", "-c", "df /tmp | tail -1; echo x > /tmp/f; ls -ld /tmp"); !strings.HasPrefix(a.out, "tmpfs") || !strings.Contains(a.out, "drwxrwxrwt") {
+		t.Errorf("%q", a.out)
+	}
 }
 
 // Another user of a container can make files that ours may not touch.

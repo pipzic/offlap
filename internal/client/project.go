@@ -38,6 +38,7 @@ type Settings struct {
 	Secrets       []string          `toml:"secrets"`
 	Keep          []string          `toml:"keep"`
 	Cache         []string          `toml:"cache"`
+	Tmpfs         []string          `toml:"tmpfs"`
 	Get           []string          `toml:"get"`
 	Include       []string          `toml:"include"`
 	Exclude       []string          `toml:"exclude"`
@@ -209,6 +210,7 @@ func (s Settings) With(o Settings) Settings {
 	list(&s.Secrets, o.Secrets)
 	list(&s.Keep, o.Keep)
 	list(&s.Cache, o.Cache)
+	list(&s.Tmpfs, o.Tmpfs)
 	list(&s.Get, o.Get)
 	list(&s.Include, o.Include)
 	list(&s.Exclude, o.Exclude)
@@ -252,9 +254,11 @@ func (s Settings) Check() error {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 	}
-	for _, c := range s.Cache {
-		if !strings.HasPrefix(c, "/") {
-			return fmt.Errorf("cache: %q must be a full path inside the container", c)
+	for name, dirs := range map[string][]string{"cache": s.Cache, "tmpfs": s.Tmpfs} {
+		for _, d := range dirs {
+			if !strings.HasPrefix(d, "/") {
+				return fmt.Errorf("%s: %q must be a full path inside the container", name, d)
+			}
 		}
 	}
 	for _, m := range []map[string]string{s.Tunnels, s.Data} {
@@ -305,7 +309,7 @@ func (s Settings) Spec() (wire.Spec, error) {
 	silence, _ := ParseTime(s.Silence)
 	return wire.Spec{Dir: s.Dir, Env: s.Env, Image: s.Image, Containerfile: s.Containerfile, BuildArgs: s.BuildArgs,
 		Platform: s.Platform, User: s.User, Prepare: s.Prepare, PrepareInputs: s.PrepareInputs, Keep: s.Keep, Cache: s.Cache,
-		Get: s.Get, Memory: memory, CPUs: s.CPUs, Time: int64(limit.Seconds()), Silence: int64(silence.Seconds())}, nil
+		Tmpfs: s.Tmpfs, Get: s.Get, Memory: memory, CPUs: s.CPUs, Time: int64(limit.Seconds()), Silence: int64(silence.Seconds())}, nil
 }
 
 // Command turns `run` of a task and more arguments into what to execute.

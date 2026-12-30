@@ -206,6 +206,9 @@ func (p *podman) obtain(ctx context.Context) (int, error) {
 	for k, v := range spec.BuildArgs {
 		args = append(args, "--build-arg", k+"="+v)
 	}
+	if err := p.shortNames(); err != nil {
+		return 0, err
+	}
 	code, err := p.step(ctx, append(args, p.slot.files())...)
 	if code == 0 && err == nil {
 		p.home.usedImage(tag, true)
@@ -227,10 +230,40 @@ func (p *podman) pull(ctx context.Context, name, platform string) (id string, co
 		if try == 3 {
 			return "", 0, &ending{wire.PrepareFailed, fmt.Sprintf("there is no image %s for %s", name, platform)}
 		}
+		if err := p.shortNames(); err != nil {
+			return "", 0, err
+		}
 		if code, err := p.step(ctx, "pull", "--platform", platform, name); err != nil || code != 0 {
 			return "", code, err
 		}
 	}
+}
+
+const registriesConf = "CONTAINERS_REGISTRIES_CONF"
+
+// shortNames lets Podman find an image like "python:3" where Docker does. Debian and Ubuntu name no
+// place to look at, and Podman refuses such names there. The settings of the server stay as they
+// are: Podman reads a copy of them with one line more.
+func (p *podman) shortNames() error {
+	if runtime.GOOS != "linux" || getenv(p.login, registriesConf) != "" {
+		return nil
+	}
+	if places, err := podmanOut("info", "--format", "{{json .Registries}}"); err != nil || strings.Contains(places, `"search"`) {
+		return nil // an error shows itself in the next step
+	}
+	text, err := os.ReadFile(filepath.Join(or(getenv(p.login, "XDG_CONFIG_HOME"), filepath.Join(getenv(p.login, "HOME"), ".config")), "containers/registries.conf"))
+	if err != nil {
+		text, _ = os.ReadFile("/etc/containers/registries.conf")
+	}
+	if strings.Contains(string(text), "[registries.") {
+		return nil // the old format does not go together with the line
+	}
+	own := p.home.run(p.supervisor.id, "registries.conf")
+	if err := os.WriteFile(own, append([]byte("unqualified-search-registries = [\"docker.io\"]\n"), text...), 0o600); err != nil {
+		return err
+	}
+	p.login = append(p.login, registriesConf+"="+own)
+	return nil
 }
 
 // usedImage keeps the time an image was used. Only images offlap itself brought are written down,
@@ -385,6 +418,9 @@ func (p *podman) container(name, dir string, argv []string) job {
 		now := time.Now()
 		os.Chtimes(filepath.Dir(from), now, now)
 		args = append(args, "-v", from+":"+c)
+	}
+	for _, dir := range spec.Tmpfs {
+		args = append(args, "--tmpfs", dir+":rw,exec,mode=1777")
 	}
 	if spec.Script != "" {
 		args = append(args, "-v", p.home.run(p.supervisor.id, "script")+":/offlap:ro")
