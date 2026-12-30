@@ -1,0 +1,294 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pipzic/offlap/internal/client"
+	"github.com/pipzic/offlap/internal/wire"
+)
+
+var viewFlags = []string{"wait=", "s,short", "full", "tail=", "json", "to=", "overwrite"}
+
+var runFlags = parseFlags(append(viewFlags, "on=", "image=", "containerfile=", "native", "platform=", "user=", "dir=",
+	"env=", "secret=", "prepare=", "include=", "exclude=", "keep=", "cache=", "fresh", "get=", "memory=", "cpus=",
+	"time=", "silence=", "d,detach", "no-wait", "script=")...)
+
+// parseRun splits the arguments of `run`: flags of offlap, then a task or a command.
+func parseRun(args []string, isTask func(string) bool) (o options, task string, rest []string, err error) {
+	o = options{}
+	for len(args) > 0 {
+		switch {
+		case args[0] == "--":
+			return o, task, append(rest, args[1:]...), nil
+		case isFlag(args[0]):
+			if args, err = runFlags.take(args, o); err != nil {
+				if task != "" {
+					err = usagef("%v; arguments of the task go after --", err)
+				}
+				return nil, "", nil, err
+			}
+		case task == "" && isTask(args[0]) && !o.on("script"):
+			task, args = args[0], args[1:]
+		case task == "":
+			return o, "", args, nil
+		default:
+			rest, args = append(rest, args[0]), args[1:]
+		}
+	}
+	return o, task, rest, nil
+}
+
+func here() (*client.Project, error) {
+	dir, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	p, err := client.FindProject(dir)
+	return p, plain(err)
+}
+
+func pick(name string) (client.Server, error) {
+	cfg, err := client.LoadConfig()
+	if err != nil {
+		return client.Server{}, plain(err)
+	}
+	s, err := cfg.Pick(name)
+	if errors.Is(err, client.ErrChoose) {
+		showServers(context.Background(), cfg, os.Stderr)
+	}
+	return s, plain(err)
+}
+
+func link(s client.Server) *client.Link {
+	return &client.Link{Server: s, Patience: 5 * time.Minute, Say: say}
+}
+
+func cmdRun(ctx context.Context, args []string) (int, error) {
+	p, err := here()
+	if err != nil {
+		return 0, err
+	}
+	o, task, rest, err := parseRun(args, func(name string) bool { _, ok := p.Tasks[name]; return ok })
+	if err != nil {
+		return 0, err
+	}
+	v, err := newView(o)
+	if err != nil {
+		return 0, err
+	}
+	set, spec, secrets, err := describe(p, o, task, rest)
+	if err != nil {
+		return 0, err
+	}
+	server, err := pick(o.last("on"))
+	if err != nil {
+		return 0, err
+	}
+	l := link(server)
+	defer l.Close()
+	// Connecting and reading the project take about the same time, so they go together.
+	early := make(chan struct{})
+	go func() {
+		l.Do(ctx, func(*wire.Session) error { return nil })
+		close(early)
+	}()
+	var sent client.Sent
+	for try := 0; ; try++ {
+		list, err := client.List(p.Root, set.Include, set.Exclude)
+		if err != nil {
+			return 0, plain(err)
+		}
+		if len(list.Secrets) > 0 && try == 0 {
+			say("not sent, they look like secrets: %s (send with --include)", few(list.Secrets, 5))
+		}
+		if len(list.Files) == 0 {
+			return 0, plain(errors.New("the project has no files to send"))
+		}
+		spec.Commit, spec.Branch, spec.Changed = p.Version()
+		<-early
+		spec.Manifest, sent, err = l.Send(ctx, p.Root, list.Files)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, client.ErrChanging) || try == 3 {
+			return 0, err
+		}
+	}
+	var st wire.Status
+	if err := l.Call(ctx, wire.Start, wire.StartRequest{Spec: spec, Secrets: secrets, NoWait: o.on("no-wait")}, &st); err != nil {
+		return 0, err
+	}
+	client.Remember(client.Record{ID: spec.ID, Server: server.Name, Address: server.Address, Root: p.Root, Name: spec.Name, Created: time.Now()})
+	if o.on("detach") {
+		if v.json {
+			return 0, printJSON(newResult(server.Name, &st))
+		}
+		say("run %s on %s: %s", spec.ID, server.Name, spec.Name)
+		fmt.Println(spec.ID)
+		return 0, nil
+	}
+	extra := ""
+	if sent.Files > 0 {
+		extra = fmt.Sprintf(" (sent %s, %s)", count(sent.Files, "file"), size(sent.Bytes))
+	}
+	say("run %s on %s: %s%s", spec.ID, server.Name, spec.Name, extra)
+	v.project = p
+	return v.follow(ctx, l, spec.ID)
+}
+
+// describe puts together the project file and the flags.
+func describe(p *client.Project, o options, task string, rest []string) (set client.Settings, spec wire.Spec, secrets map[string]string, err error) {
+	fail := func(err error) (client.Settings, wire.Spec, map[string]string, error) {
+		return client.Settings{}, wire.Spec{}, nil, plain(err)
+	}
+	set = p.Settings
+	if task != "" {
+		set = set.With(p.Tasks[task])
+	}
+	over := client.Settings{Native: o.on("native"), Image: o.last("image"), Containerfile: o.last("containerfile"),
+		Platform: o.last("platform"), User: o.last("user"), Dir: o.last("dir"), Prepare: o.last("prepare"),
+		Memory: o.last("memory"), Time: o.last("time"), Silence: o.last("silence")}
+	if n := o.last("cpus"); n != "" {
+		if over.CPUs, err = strconv.ParseFloat(n, 64); err != nil || over.CPUs <= 0 {
+			return fail(fmt.Errorf("--cpus: %q is not a number of processors", n))
+		}
+	}
+	over.Env = map[string]string{}
+	for _, kv := range o["env"] {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok {
+			if value, ok = os.LookupEnv(name); !ok {
+				return fail(fmt.Errorf("--env %s: there is no such variable on the laptop", name))
+			}
+		}
+		over.Env[name] = value
+	}
+	set = set.With(over)
+	set.Secrets = append(set.Secrets, o["secret"]...)
+	set.Include = append(set.Include, o["include"]...)
+	set.Exclude = append(set.Exclude, o["exclude"]...)
+	set.Keep = append(set.Keep, o["keep"]...)
+	set.Cache = append(set.Cache, o["cache"]...)
+	set.Get = append(set.Get, o["get"]...)
+	if task == "" && set.Dir == "" && p.Dir != "." {
+		set.Dir = p.Dir
+	}
+	if spec, err = set.Spec(); err != nil {
+		return fail(err)
+	}
+	if set.Dir != "" {
+		if st, err := os.Stat(filepath.Join(p.Root, set.Dir)); err != nil || !st.IsDir() {
+			return fail(fmt.Errorf("there is no directory %q in the project", set.Dir))
+		}
+	}
+	spec.ID, spec.Project, spec.ProjectName, spec.Fresh = client.NewID(), p.Key(), p.Name, o.on("fresh")
+	switch {
+	case task != "":
+		if spec.Argv, err = set.Command(rest); err != nil {
+			return fail(err)
+		}
+		spec.Name = strings.Join(append([]string{task}, rest...), " ")
+	case o.on("script"):
+		text, name, err := script(o.last("script"))
+		if err != nil {
+			return fail(err)
+		}
+		spec.Script, spec.Argv = text, rest
+		spec.Name = strings.Join(append([]string{name}, rest...), " ")
+	case len(rest) == 0:
+		text := "say what to run: offlap run -- COMMAND"
+		if len(p.Tasks) > 0 {
+			text += ", or a task: " + strings.Join(p.TaskNames(), ", ")
+		}
+		return fail(errors.New(text))
+	case len(rest) == 1 && strings.ContainsAny(rest[0], " \t\n"):
+		spec.Argv, spec.Name = []string{"sh", "-c", rest[0]}, rest[0]
+	default:
+		spec.Argv, spec.Name = rest, strings.Join(rest, " ")
+	}
+	spec.Name = strings.Join(strings.Fields(spec.Name), " ")
+	if r := []rune(spec.Name); len(r) > 100 {
+		spec.Name = string(r[:99]) + "…"
+	}
+	secrets = map[string]string{}
+	for _, name := range set.Secrets {
+		value, ok := os.LookupEnv(name)
+		if !ok {
+			return fail(fmt.Errorf("the secret variable %s is not set on the laptop", name))
+		}
+		secrets[name] = value
+	}
+	spec.SecretNames = set.Secrets
+	return set, spec, secrets, nil
+}
+
+func script(path string) (text, name string, err error) {
+	if path == "-" {
+		data, err := io.ReadAll(os.Stdin)
+		if err == nil && len(strings.TrimSpace(string(data))) == 0 {
+			err = errors.New("--script -: nothing came from stdin")
+		}
+		return string(data), "script", err
+	}
+	data, err := os.ReadFile(path)
+	return string(data), filepath.Base(path), err
+}
+
+func cmdWait(ctx context.Context, args []string) (int, error) {
+	rest, o, err := parseFlags(append(viewFlags, "on=")...).parse(args)
+	if err != nil {
+		return 0, err
+	}
+	v, err := newView(o)
+	if err != nil {
+		return 0, err
+	}
+	l, id, err := find(rest, o)
+	if err != nil {
+		return 0, err
+	}
+	defer l.Close()
+	if r := client.Known(id); r != nil {
+		v.project, _ = client.FindProject(r.Root)
+	}
+	return v.follow(ctx, l, id)
+}
+
+// find understands the name of a run; without a name it is the last run of this project.
+func find(rest []string, o options) (*client.Link, string, error) {
+	if len(rest) > 1 {
+		return nil, "", usagef("one run at a time")
+	}
+	var r *client.Record
+	if len(rest) == 0 || rest[0] == "last" {
+		root := ""
+		if p, err := here(); err == nil {
+			root = p.Root
+		}
+		if r = client.Last(root); r == nil {
+			return nil, "", plain(errors.New("this project has no runs yet; see all with: offlap list --all"))
+		}
+	} else if r = client.Known(rest[0]); r == nil {
+		// Started from another laptop.
+		s, err := pick(o.last("on"))
+		if err != nil {
+			return nil, "", err
+		}
+		return link(s), rest[0], nil
+	}
+	s := client.Server{Name: r.Server, Address: r.Address}
+	if cfg, err := client.LoadConfig(); err == nil {
+		if now, ok := cfg.Servers[r.Server]; ok {
+			s = now
+		}
+	}
+	return link(s), r.ID, nil
+}

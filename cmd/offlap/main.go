@@ -1,0 +1,141 @@
+// offlap runs tests and builds of a project on another machine over SSH.
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"strings"
+	"syscall"
+
+	"github.com/pipzic/offlap/internal/client"
+	"github.com/pipzic/offlap/internal/wire"
+)
+
+// Exit codes of offlap itself. The code of the command is passed on as it is; the field `outcome`
+// of the JSON answer tells the two apart.
+const (
+	exitUsage   = 119 // wrong call or project file, nothing was started
+	exitConnect = 120 // no connection; a run that was started goes on
+	exitWaiting = 121 // the time to wait is over, the run goes on
+	exitPrepare = 122 // the environment was not made, the command did not start
+	exitEnded   = 123 // the run was ended: memory, time, silence, disk, by request, restart
+	exitBusy    = 124 // the server is busy and --no-wait was given
+	exitBroken  = 125 // offlap itself failed
+)
+
+// version is set by scripts/build.sh.
+var version = ""
+
+func versionText() string {
+	if version != "" {
+		return version
+	}
+	if b, ok := debug.ReadBuildInfo(); ok && b.Main.Version != "" {
+		return b.Main.Version
+	}
+	return "dev"
+}
+
+func say(format string, a ...any) { fmt.Fprintf(os.Stderr, "offlap: "+format+"\n", a...) }
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	args := os.Args[1:]
+	if len(args) == 0 {
+		fmt.Print(helpText(""))
+		return
+	}
+	name := args[0]
+	if name == "--version" || name == "-V" {
+		name = "version"
+	}
+	if name == "-h" || name == "--help" || name == "help" {
+		about := ""
+		if len(args) > 1 {
+			about = args[1]
+		}
+		fmt.Print(helpText(about))
+		return
+	}
+	cmd, ok := commands[name]
+	if !ok {
+		say("there is no command %q; see: offlap help", name)
+		os.Exit(exitUsage)
+	}
+	for _, a := range args[1:] {
+		if a == "--" || name == "run" && !isFlag(a) {
+			break
+		}
+		if a == "-h" || a == "--help" {
+			fmt.Print(helpText(name))
+			return
+		}
+	}
+	code, err := cmd(ctx, args[1:])
+	if err != nil {
+		code = report(name, err)
+	}
+	os.Exit(code)
+}
+
+// report prints an error and finds its exit code.
+func report(name string, err error) int {
+	var usage *usageError
+	switch {
+	case errors.As(err, &usage):
+		say("%v; see: offlap help %s", err, name)
+		return exitUsage
+	case errors.Is(err, context.Canceled):
+		return exitWaiting
+	}
+	say("%v", err)
+	switch {
+	case errors.Is(err, client.ErrConnect), errors.Is(err, wire.ErrLost):
+		return exitConnect
+	case wire.IsKind(err, wire.KindBusy):
+		return exitBusy
+	case wire.IsKind(err, wire.KindBad), wire.IsKind(err, wire.KindNotFound), errors.Is(err, errPlain):
+		return exitUsage
+	}
+	return exitBroken
+}
+
+// errPlain marks errors of the caller that need no hint about the help.
+var errPlain = errors.New("")
+
+type plainError struct{ error }
+
+func (plainError) Is(target error) bool { return target == errPlain }
+func (e plainError) Unwrap() error      { return e.error }
+
+func plain(err error) error {
+	if err == nil {
+		return nil
+	}
+	return plainError{err}
+}
+
+var commands map[string]func(context.Context, []string) (int, error)
+
+func init() {
+	commands = map[string]func(context.Context, []string) (int, error){
+		"run": cmdRun, "wait": cmdWait, "list": cmdList, "show": cmdShow, "logs": cmdLogs, "get": cmdGet, "stop": cmdStop,
+		"files": cmdFiles, "server": cmdServer, "clean": cmdClean,
+		"version": func(context.Context, []string) (int, error) { fmt.Println("offlap", versionText()); return 0, nil },
+	}
+	for alias, name := range map[string]string{"ls": "list", "log": "logs", "servers": "server", "status": "show"} {
+		commands[alias] = commands[name]
+	}
+}
+
+func helpText(name string) string {
+	if text, ok := help[name]; ok {
+		return strings.TrimLeft(text, "\n")
+	}
+	return strings.TrimLeft(help[""], "\n")
+}

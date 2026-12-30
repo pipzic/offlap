@@ -1,0 +1,128 @@
+# offlap
+
+Runs the tests and builds of your project on another machine, over SSH, as if they ran on your
+laptop.
+
+```console
+$ offlap server add box me@buildbox.example.com
+$ offlap run -- pytest -q
+offlap: run k7m2qa on box: pytest -q (sent 214 files, 1.9 MB)
+........................................................................ [100%]
+412 passed in 38.11s
+offlap: k7m2qa ok, 39s, memory up to 1.2 GB
+```
+
+- **Nothing to prepare.** You need SSH access to a Linux or macOS machine. No service, no root, no
+  registry, no CI pipeline. offlap brings its small helper along and keeps it in `~/.offlap`.
+- **Your files as they are.** What git would commit now, with changes you have not committed. Only
+  what the server does not have is sent.
+- **The run belongs to the server.** Close the laptop, change the network, come back tomorrow:
+  the run goes on and its output, exit code and files wait for you.
+- **The answer is exact.** The exit code is the one of your command. If a limit or a failure of
+  offlap ended the run, the code and the message say so.
+- **Made for people and for AI agents.** An agent gets the last lines and the reason of a failure
+  instead of megabytes, and can search the output later without running anything again.
+
+## Install
+
+Build it from source; Go 1.27 or newer is needed:
+
+```sh
+scripts/build.sh        # makes dist/offlap for this machine
+```
+
+## Use
+
+```sh
+offlap run -- make test                      # a command, exactly as you wrote it
+offlap run 'make && make test > report.txt'  # a line for the shell
+offlap run --script ./check.sh               # a script that is only on the laptop
+offlap run --get 'dist/*' -- make package    # bring files back
+
+offlap run -d -- make release                # start and leave
+offlap wait                                  # come back: output, exit code, files
+offlap wait --wait 5m                        # code 121 when it is still running
+
+offlap list                                  # runs of this project
+offlap logs --grep 'FAILED|Error' -C 5       # search the output on the server
+offlap stop                                  # stop with all its processes
+offlap files                                 # what would be sent
+```
+
+`offlap help COMMAND` tells the rest.
+
+### Several machines
+
+```console
+$ offlap server list
+box      me@buildbox.example.com
+  system      Ubuntu 24.04.4 LTS, amd64
+  processors  30, AMD Ryzen 9
+  memory      62.7 GB, free 58.0 GB
+  ...
+```
+
+With one machine offlap uses it. With several you name one, `--on box` or `OFFLAP_ON=box`; offlap
+never chooses for you.
+
+### Project file
+
+Optional. `offlap.toml` in the root of the project gives names to what you run often:
+
+```toml
+prepare = "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt"
+memory  = "4G"
+
+[tasks.test]
+run     = ".venv/bin/pytest -q"
+get     = ["report.xml"]
+silence = "10m"
+
+[tasks.build]
+run = "make package"
+get = ["dist/*"]
+```
+
+```sh
+offlap run test
+offlap run test -- -k login     # more arguments for the command
+```
+
+`prepare` runs once and again only when the files it depends on change (`prepare_inputs`; by default
+the usual ones: `requirements*.txt`, `pyproject.toml`, `package-lock.json`, `go.sum`, …). Directories
+like `.venv`, `node_modules` and `target` stay on the server between runs; add yours with `keep`.
+
+### Limits and the queue
+
+Every run has a memory limit, half of the machine unless you say otherwise. Runs whose limits fit
+together work at the same time, each in its own directory; the others wait in the order they came,
+and offlap says for whom. A run over its memory ends alone and says so.
+
+### Exit codes
+
+| Code | Meaning |
+|------|---------|
+| of the command | the command ran to its end |
+| 119 | wrong call or project file, nothing was started |
+| 120 | no connection; a run that was started goes on |
+| 121 | the time of `--wait` is over, the run goes on |
+| 122 | the environment was not made, the command did not start |
+| 123 | the run was ended by memory, time, silence, a full disk, `offlap stop` or a restart of the server |
+| 124 | the server is busy and `--no-wait` was given |
+| 125 | offlap itself failed |
+
+With `--json` the field `outcome` says it in one word, so a command that itself returns 119 is not
+mistaken for offlap.
+
+## Secrets
+
+Files that look like secrets (`.env`, `*.pem`, `*.key`, `id_*`, cloud credentials) stay on the
+laptop even when git tracks them; `--include` sends one you name. Variables of the laptop are not
+passed on. `--secret NAME` passes one: its value goes through the encrypted connection straight to
+your command; offlap never puts it on a command line, into a log or on a disk.
+
+offlap runs your code on a machine you trust with it. It is not a sandbox.
+
+## Licence
+
+Apache-2.0

@@ -1,0 +1,447 @@
+package server
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/pipzic/offlap/internal/files"
+	"github.com/pipzic/offlap/internal/wire"
+)
+
+type pipe struct {
+	io.Reader
+	io.Writer
+}
+
+func (pipe) Close() error {
+	os.Stdin.Close()
+	return os.Stdout.Close()
+}
+
+// Serve answers one offlap over stdin and stdout until it leaves.
+func Serve(h Home) error {
+	if err := os.MkdirAll(h.path("runs"), 0o700); err != nil {
+		return err
+	}
+	fmt.Println(wire.Magic)
+	s, err := wire.NewSession(pipe{os.Stdin, os.Stdout}, false)
+	if err != nil {
+		return err
+	}
+	for {
+		st, err := s.Accept()
+		if err != nil {
+			return nil
+		}
+		go func() {
+			defer st.Close()
+			h.answer(st)
+		}()
+	}
+}
+
+func (h Home) answer(st *wire.Stream) {
+	var r wire.Request
+	if st.Recv(&r) != nil {
+		return
+	}
+	bad := func(err error) { st.Answer(nil, wire.Errorf(wire.KindBad, "request %s: %v", r.Method, err)) }
+	switch r.Method {
+	case wire.Info:
+		st.Answer(h.info(), nil)
+	case wire.List:
+		st.Answer(h.list(), nil)
+	case wire.Have:
+		var q wire.HaveRequest
+		if err := json.Unmarshal(r.Params, &q); err != nil {
+			bad(err)
+			return
+		}
+		st.Answer(wire.HaveReply{Have: h.have(q.Manifest)}, nil)
+	case wire.Missing:
+		var m files.Manifest
+		if err := json.Unmarshal(r.Params, &m); err != nil {
+			bad(err)
+			return
+		}
+		st.Answer(h.missing(m), m.Check())
+	case wire.Put:
+		st.Answer(wire.Empty{}, h.put(st))
+	case wire.Start:
+		var q wire.StartRequest
+		if err := json.Unmarshal(r.Params, &q); err != nil {
+			bad(err)
+			return
+		}
+		st.Answer(h.start(q))
+	case wire.Show, wire.Stop, wire.Watch:
+		var q wire.RunRequest
+		if err := json.Unmarshal(r.Params, &q); err != nil {
+			bad(err)
+			return
+		}
+		switch r.Method {
+		case wire.Show:
+			st.Answer(h.load(q.ID))
+		case wire.Stop:
+			st.Answer(h.stop(q.ID))
+		default:
+			h.watch(st, q.ID)
+		}
+	case wire.Logs:
+		var q wire.LogsRequest
+		if err := json.Unmarshal(r.Params, &q); err != nil {
+			bad(err)
+			return
+		}
+		h.logs(st, q)
+	case wire.Get:
+		var q wire.GetRequest
+		if err := json.Unmarshal(r.Params, &q); err != nil {
+			bad(err)
+			return
+		}
+		h.get(st, q)
+	case wire.Clean:
+		var q wire.CleanRequest
+		if err := json.Unmarshal(r.Params, &q); err != nil {
+			bad(err)
+			return
+		}
+		st.Answer(h.clean(q))
+	default:
+		bad(errors.New("unknown"))
+	}
+}
+
+func (h Home) have(manifest string) bool {
+	store := h.blobs()
+	m, err := store.Manifest(manifest)
+	if err != nil {
+		return false
+	}
+	return store.Use(manifest) && len(h.missing(m)) == 0
+}
+
+func (h Home) missing(m files.Manifest) []wire.Want {
+	store, seen := h.blobs(), map[string]bool{}
+	want := []wire.Want{}
+	for _, f := range m {
+		if f.Hash == "" || seen[f.Hash] {
+			continue
+		}
+		seen[f.Hash] = true
+		if !store.Use(f.Hash) {
+			want = append(want, wire.Want{Hash: f.Hash, Offset: store.Offset(f.Hash)})
+		}
+	}
+	return want
+}
+
+func (h Home) put(st *wire.Stream) error {
+	var first error
+	for {
+		var b wire.BlobHead
+		if err := st.Recv(&b); err != nil {
+			return err
+		}
+		if b.Hash == "" {
+			return first
+		}
+		err := h.blobs().Put(b.Hash, b.Offset, b.Size, st)
+		if errors.Is(err, wire.ErrLost) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return err
+		}
+		if errors.Is(err, files.ErrChanged) {
+			err = wire.Errorf(wire.KindChanged, "a file changed while it was being sent")
+		}
+		if first == nil {
+			first = err
+		}
+	}
+}
+
+// start hands the run to a supervisor. The same request again gives the run that is already there.
+func (h Home) start(q wire.StartRequest) (*wire.Status, error) {
+	spec := q.Spec
+	if !goodID.MatchString(spec.ID) || !goodName.MatchString(spec.Project) {
+		return nil, wire.Errorf(wire.KindBad, "bad name of the run or of the project")
+	}
+	if st, err := h.load(spec.ID); err == nil {
+		return st, nil
+	}
+	if err := fit(&spec); err != nil {
+		return nil, err
+	}
+	if spec.InPodman() {
+		login()
+		if _, err := exec.LookPath("podman"); err != nil {
+			return nil, wire.Errorf(wire.KindBad, "Podman is not installed on this server; see: offlap setup")
+		}
+	}
+	if !h.have(spec.Manifest) {
+		return nil, wire.Errorf(wire.KindBad, "the files of the project are not on the server")
+	}
+	st := wire.Status{Spec: spec, State: wire.Queued, Created: time.Now()}
+	err := h.locked(func() error {
+		if ahead := turn(h.active(), &st); q.NoWait && len(ahead) > 0 {
+			return wire.Errorf(wire.KindBusy, "the server is busy with %v", ahead)
+		}
+		if err := os.Mkdir(h.run(spec.ID), 0o700); err != nil {
+			return err
+		}
+		return writeJSON(h.run(spec.ID, "status.json"), &st)
+	})
+	if errors.Is(err, os.ErrExist) {
+		return h.load(spec.ID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := h.supervise(spec.ID, q.Secrets); err != nil {
+		os.RemoveAll(h.run(spec.ID))
+		return nil, fmt.Errorf("the supervisor of the run did not start: %w", err)
+	}
+	return h.load(spec.ID)
+}
+
+func (h Home) supervise(id string, secrets map[string]string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	log, err := os.Create(h.run(id, "supervisor.log"))
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	c := exec.Command(self, "supervise", id)
+	c.Dir, c.Stderr = "/", log
+	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	in, err := c.StdinPipe()
+	if err != nil {
+		return err
+	}
+	out, err := c.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := c.Start(); err != nil {
+		return err
+	}
+	go c.Wait()
+	if err := json.NewEncoder(in).Encode(secrets); err != nil {
+		return err
+	}
+	in.Close()
+	if line, _ := bufio.NewReader(out).ReadString('\n'); line != ready {
+		text, _ := os.ReadFile(h.run(id, "supervisor.log"))
+		return fmt.Errorf("%s", text)
+	}
+	return nil
+}
+
+func (h Home) stop(id string) (*wire.Status, error) {
+	st, err := h.load(id)
+	if err != nil || st.State == wire.Done {
+		return st, err
+	}
+	if err := os.WriteFile(h.run(id, "stop"), nil, 0o600); err != nil {
+		return nil, err
+	}
+	for until := time.Now().Add(grace + 15*time.Second); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
+		if st, err = h.load(id); err != nil || st.State == wire.Done {
+			return st, err
+		}
+	}
+	return st, nil
+}
+
+// watch sends the status each time it changes.
+func (h Home) watch(st *wire.Stream, id string) {
+	last := ""
+	for {
+		now, err := h.load(id)
+		if err != nil {
+			st.Answer(nil, err)
+			return
+		}
+		data, _ := json.Marshal(now)
+		if string(data) != last {
+			last = string(data)
+			if st.Answer(now, nil) != nil {
+				return
+			}
+		}
+		if now.State == wire.Done {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+func (h Home) logs(out *wire.Stream, q wire.LogsRequest) {
+	st, err := h.load(q.ID)
+	var re *regexp.Regexp
+	if err == nil && q.Grep != "" {
+		if re, err = regexp.Compile(q.Grep); err != nil {
+			err = wire.Errorf(wire.KindBad, "%v", err)
+		}
+	}
+	if out.Answer(st, err) != nil || err != nil {
+		return
+	}
+	name := "output.log"
+	if q.Prepare {
+		name = "prepare.log"
+	}
+	path := h.run(q.ID, name)
+	switch {
+	case re != nil:
+		grep(out, path, re, q.Context, q.Tail)
+	case q.Tail > 0:
+		f, err := os.Open(path)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		at := tail(f, q.Tail)
+		f.Seek(at, io.SeekStart)
+		io.Copy(out, f)
+	default:
+		h.stream(out, path, q)
+	}
+	out.Flush()
+}
+
+// stream sends a file from the offset and, when asked, what is added to it until the run is done.
+func (h Home) stream(out *wire.Stream, path string, q wire.LogsRequest) {
+	at := q.Offset
+	for {
+		// First the state, then the file: what is written before the end is not missed.
+		st, err := h.load(q.ID)
+		over := err != nil || st.State == wire.Done || !q.Follow || q.Prepare && st.State == wire.Running
+		if f, err := os.Open(path); err == nil {
+			f.Seek(at, io.SeekStart)
+			n, err := io.Copy(out, f)
+			f.Close()
+			at += n
+			if err != nil || n > 0 && out.Flush() != nil {
+				return
+			}
+		}
+		if over {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// tail finds where the last n lines begin.
+func tail(f *os.File, n int) int64 {
+	end, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return 0
+	}
+	buf := make([]byte, 64<<10)
+	for at, first := end, true; at > 0; {
+		size := min(at, int64(len(buf)))
+		at -= size
+		f.ReadAt(buf[:size], at)
+		for i := size - 1; i >= 0; i-- {
+			if buf[i] == '\n' && !(first && at+i == end-1) {
+				if n--; n == 0 {
+					return at + i + 1
+				}
+			}
+		}
+		first = false
+	}
+	return 0
+}
+
+// grep sends the matching lines with their numbers, like grep -n -C; last > 0 leaves only the last ones.
+func grep(out io.Writer, path string, re *regexp.Regexp, around, last int) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	type line struct {
+		n    int
+		hit  bool
+		text string
+	}
+	var before, found []line
+	after := 0
+	r := bufio.NewReaderSize(f, 1<<20)
+	for n := 1; ; n++ {
+		text, err := r.ReadString('\n')
+		if text != "" {
+			if err != nil {
+				text += "\n" // the last line may have no end yet
+			}
+			l := line{n, re.MatchString(strings.TrimRight(text, "\r\n")), text}
+			switch {
+			case l.hit:
+				found = append(append(found, before...), l)
+				before, after = nil, around
+			case after > 0:
+				found = append(found, l)
+				after--
+			case around > 0:
+				if before = append(before, l); len(before) > around {
+					before = before[1:]
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if last > 0 && len(found) > last {
+		found = found[len(found)-last:]
+	}
+	for i, l := range found {
+		if around > 0 && i > 0 && l.n > found[i-1].n+1 {
+			io.WriteString(out, "--\n")
+		}
+		mark := ":"
+		if !l.hit {
+			mark = "-"
+		}
+		fmt.Fprintf(out, "%d%s%s", l.n, mark, l.text)
+	}
+}
+
+// get sends one file of the results.
+func (h Home) get(out *wire.Stream, q wire.GetRequest) {
+	f, err := func() (*os.File, error) {
+		st, err := h.load(q.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range st.Results {
+			if r.Path == q.Path && r.Hash != "" {
+				return os.Open(h.run(q.ID, "results", r.Path))
+			}
+		}
+		return nil, wire.Errorf(wire.KindNotFound, "the run has no result %s", q.Path)
+	}()
+	if out.Answer(wire.Empty{}, err) != nil || err != nil {
+		return
+	}
+	defer f.Close()
+	f.Seek(q.Offset, io.SeekStart)
+	io.Copy(out, f)
+	out.Flush()
+}

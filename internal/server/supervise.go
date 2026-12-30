@@ -1,0 +1,372 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/pipzic/offlap/internal/files"
+	"github.com/pipzic/offlap/internal/wire"
+)
+
+// supervisor is a process of its own for every run. It has no connection with SSH, so the run goes
+// on whatever happens to the laptop.
+type supervisor struct {
+	home    Home
+	id      string
+	st      wire.Status
+	secrets map[string]string
+	login   []string // environment of the user
+	scoped  bool     // the system can limit memory
+	awake   int      // process that keeps a Mac from sleeping
+	slot    *slot
+}
+
+const ready = "ready\n"
+
+// Supervise carries out the run. It is called in a new session; stdin has the secrets, stdout takes
+// one word when the run is safely in its hands.
+func Supervise(h Home, id string) error {
+	l, err := lock(h.run(id, "lock"), syscall.LOCK_EX)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	s := &supervisor{home: h, id: id}
+	if err := json.NewDecoder(os.Stdin).Decode(&s.secrets); err != nil {
+		return err
+	}
+	if err := readJSON(h.run(id, "status.json"), &s.st); err != nil {
+		return err
+	}
+	fmt.Print(ready)
+	os.Stdout.Close()
+	os.Stdin.Close()
+
+	adopt()
+	s.awake = stayAwake()
+	ctx, cancel := context.WithCancelCause(context.Background())
+	go s.listen(cancel)
+
+	outcome, code, err := s.carry(ctx)
+	var e *ending
+	switch {
+	case errors.As(err, &e):
+		s.st.Outcome, s.st.Message = e.outcome, e.text
+	case err != nil:
+		s.st.Outcome, s.st.Message = wire.Broken, err.Error()
+	default:
+		s.st.Outcome = outcome
+	}
+	if code >= 0 {
+		s.st.Code = &code
+	}
+	s.st.State, s.st.Finished, s.st.Memory, s.st.Ahead = wire.Done, time.Now(), 0, nil
+	err = s.save()
+	if s.slot != nil {
+		s.slot.lock.Close()
+	}
+	h.tidy()
+	return err
+}
+
+// listen turns a request to stop into the end of ctx.
+func (s *supervisor) listen(cancel context.CancelCauseFunc) {
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	signal.Ignore(syscall.SIGHUP)
+	tick := time.NewTicker(200 * time.Millisecond)
+	for {
+		select {
+		case <-sig:
+			cancel(&ending{wire.Stopped, "the supervisor of the run was told to end"})
+			return
+		case <-tick.C:
+			if _, err := os.Stat(s.home.run(s.id, "stop")); err == nil {
+				cancel(&ending{wire.Stopped, "the run was stopped by request"})
+				return
+			}
+		}
+	}
+}
+
+func (s *supervisor) save() error { return writeJSON(s.home.run(s.id, "status.json"), &s.st) }
+
+func (s *supervisor) note(format string, a ...any) {
+	s.st.Notes = append(s.st.Notes, fmt.Sprintf(format, a...))
+}
+
+// carry takes the run from the queue to its results. The code is -1 when the command did not run.
+func (s *supervisor) carry(ctx context.Context) (outcome string, code int, err error) {
+	spec := &s.st.Spec
+	if err := s.wait(ctx); err != nil {
+		return "", -1, err
+	}
+	s.login = loginEnv()
+	s.scoped = scoped()
+
+	if free := freeDisk(string(s.home)); free < 2*minDisk {
+		return "", -1, &ending{wire.OutOfDisk, fmt.Sprintf("only %s of disk is left on the server; free some with: offlap clean", size(free))}
+	}
+	if s.slot, err = s.home.take(spec.Project); err != nil {
+		return "", -1, err
+	}
+	if err := s.slot.lay(s.home.blobs(), spec); err != nil {
+		return "", -1, err
+	}
+	var eng engine = &native{s}
+	if spec.InPodman() {
+		eng = &podman{supervisor: s}
+	}
+	defer eng.close()
+	code, err = eng.prepare(ctx)
+	if err == nil && code != 0 {
+		err = &ending{wire.PrepareFailed, fmt.Sprintf("the preparation ended with code %d, the command did not start", code)}
+	}
+	var e *ending
+	if errors.As(err, &e) && e.outcome != wire.PrepareFailed && e.outcome != wire.Stopped {
+		e.text += " (while the environment was being prepared)"
+	}
+	if err != nil {
+		return "", -1, err
+	}
+
+	j := eng.command(spec.Argv)
+	j.log, j.unit = s.home.run(s.id, "output.log"), "offlap-"+s.id+".scope"
+	j.cpus, j.report = spec.CPUs, s.report
+	j.time, j.silence = time.Duration(spec.Time)*time.Second, time.Duration(spec.Silence)*time.Second
+	if spec.CPUs > 0 && !s.scoped && !spec.InPodman() {
+		s.note("this server cannot limit processors for a run outside Podman")
+	}
+	s.st.State, s.st.Started = wire.Running, time.Now()
+	if err := s.save(); err != nil {
+		return "", -1, err
+	}
+	code, err = s.do(ctx, j)
+	if err == nil && code != 0 && eng.outOfMemory() {
+		err = memoryEnding(spec.Memory)
+	}
+	if err == nil && code != 0 && freeDisk(string(s.home)) < 2*minDisk {
+		s.note("the disk of the server is almost full, the command may have failed because of it")
+	}
+	if got := s.collect(eng); got != nil && err == nil {
+		err = got
+	}
+	if code == 0 {
+		return wire.OK, 0, err
+	}
+	return wire.Failed, code, err
+}
+
+func (s *supervisor) report(memory int64) {
+	s.st.Memory = memory
+	s.st.PeakMemory = max(s.st.PeakMemory, memory)
+	s.save()
+}
+
+// wait stands in the queue until the memory of the server has room for the run.
+func (s *supervisor) wait(ctx context.Context) error {
+	for {
+		var free bool
+		err := s.home.locked(func() error {
+			ahead := turn(s.home.active(), &s.st)
+			free = len(ahead) == 0
+			if free {
+				s.st.State, s.st.Prepared = wire.Preparing, time.Now()
+			} else if slices.Equal(ahead, s.st.Ahead) {
+				return nil
+			}
+			s.st.Ahead = ahead
+			return s.save()
+		})
+		if err != nil || free {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+func (s *supervisor) collect(eng engine) error {
+	spec := &s.st.Spec
+	if len(spec.Get) == 0 {
+		return nil
+	}
+	dir, err := eng.files()
+	if err != nil {
+		return err
+	}
+	found, missing, err := files.Collect(dir, s.home.run(s.id, "results"), spec.Get)
+	s.st.Results = found
+	for _, p := range missing {
+		s.note("no file matches %q, nothing to bring back for it", p)
+	}
+	if err != nil {
+		return fmt.Errorf("results of the run: %w", err)
+	}
+	return nil
+}
+
+// engine is a way to run: on the machine itself or in Podman.
+type engine interface {
+	prepare(ctx context.Context) (code int, err error)
+	command(argv []string) job
+	files() (dir string, err error) // where the project is after the command
+	outOfMemory() bool
+	close()
+}
+
+// slot is a directory where one run at a time works. The next run of the project finds there the
+// files that did not change and what `keep` names.
+type slot struct {
+	dir   string
+	lock  *os.File
+	state slotState
+}
+
+type slotState struct {
+	Run      string `json:"run"`
+	Manifest string `json:"manifest"` // empty while the files are being changed
+	Prepared string `json:"prepared"` // what the environment in it was made from
+}
+
+func (h Home) take(project string) (*slot, error) {
+	for n := 0; ; n++ {
+		dir := h.path("work", project, strconv.Itoa(n))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+		l, err := lock(filepath.Join(dir, "lock"), syscall.LOCK_EX|syscall.LOCK_NB)
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		s := &slot{dir: dir, lock: l}
+		readJSON(filepath.Join(dir, "state.json"), &s.state)
+		return s, nil
+	}
+}
+
+func (s *slot) files() string { return filepath.Join(s.dir, "files") }
+func (s *slot) save() error   { return writeJSON(filepath.Join(s.dir, "state.json"), s.state) }
+
+// Directories that make the next run faster and that a project rarely tracks.
+var kept = []string{".venv", "venv", "node_modules", ".tox", ".nox", "target", ".gradle", ".mypy_cache", ".ruff_cache",
+	".pytest_cache", "__pycache__"}
+
+// lay puts the files of the run into the slot.
+func (s *slot) lay(store files.Store, spec *wire.Spec) error {
+	m, err := store.Manifest(spec.Manifest)
+	if err != nil {
+		return fmt.Errorf("the list of files is gone from the server: %w", err)
+	}
+	var was files.Manifest
+	if s.state.Manifest != "" {
+		was, _ = store.Manifest(s.state.Manifest)
+	}
+	next := slotState{Run: spec.ID, Prepared: s.state.Prepared}
+	if spec.Fresh {
+		if err := files.Remove(s.files()); err != nil {
+			return err
+		}
+		was, next.Prepared = nil, ""
+	}
+	s.state = next
+	if err := s.save(); err != nil {
+		return err
+	}
+	if err := store.Layout(s.files(), m, was, files.NewGlobs(append(spec.Keep, kept...))); err != nil {
+		// What a command left there can be closed for us; start with an empty directory.
+		if e := files.Remove(s.files()); e != nil {
+			return errors.Join(err, e)
+		}
+		s.state.Prepared = ""
+		if err := store.Layout(s.files(), m, nil, nil); err != nil {
+			return err
+		}
+	}
+	s.state.Manifest = spec.Manifest
+	return s.save()
+}
+
+// Files that usually say what an environment is made of.
+var dependencies = []string{"requirements*.txt", "pyproject.toml", "uv.lock", "poetry.lock", "Pipfile.lock", "setup.py",
+	"setup.cfg", "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "go.mod", "go.sum",
+	"Cargo.toml", "Cargo.lock", "Gemfile", "Gemfile.lock", "composer.lock", "pom.xml", "*.gradle", "*.gradle.kts"}
+
+// mark names the state an environment is made from: the command, the files it reads and the rest.
+func (s *supervisor) mark(inputs []string, rest ...string) (string, error) {
+	m, err := s.home.blobs().Manifest(s.st.Spec.Manifest)
+	if err != nil {
+		return "", err
+	}
+	globs := files.NewGlobs(inputs)
+	var b strings.Builder
+	for _, r := range rest {
+		fmt.Fprintf(&b, "%q\n", r)
+	}
+	for _, f := range m {
+		if globs.Match(f.Path) {
+			fmt.Fprintf(&b, "%q %s %s %o\n", f.Path, f.Hash, f.Link, f.Mode)
+		}
+	}
+	return files.HashBytes([]byte(b.String())), nil
+}
+
+func (s *supervisor) inputs() []string {
+	if in := s.st.Spec.PrepareInputs; len(in) > 0 {
+		return in
+	}
+	return dependencies
+}
+
+// script saves the script of the run, if it has one, and tells how to call it.
+func (s *supervisor) script(argv []string, at string) ([]string, error) {
+	text := s.st.Spec.Script
+	if text == "" {
+		return argv, nil
+	}
+	p := s.home.run(s.id, "script", "script")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(p, []byte(text), 0o755); err != nil {
+		return nil, err
+	}
+	if at == "" {
+		at = p
+	}
+	if strings.HasPrefix(text, "#!") {
+		return append([]string{at}, argv...), nil
+	}
+	return append([]string{"sh", at}, argv...), nil
+}
+
+// variables of the run itself, without those of the user.
+func (s *supervisor) variables() map[string]string {
+	env := map[string]string{"OFFLAP_RUN": s.id}
+	if n := s.st.Spec.CPUs; n > 0 {
+		env["OFFLAP_CPUS"] = strconv.Itoa(max(int(n), 1))
+	}
+	for k, v := range s.st.Spec.Env {
+		env[k] = v
+	}
+	for k, v := range s.secrets {
+		env[k] = v
+	}
+	return env
+}

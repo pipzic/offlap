@@ -1,0 +1,90 @@
+package client
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestValues(t *testing.T) {
+	for text, want := range map[string]int64{"": 0, "500M": 500 << 20, "4g": 4 << 30, "1.5GB": 3 << 29, "2 GiB": 2 << 30,
+		"33554432": 32 << 20, "4": -1, "lots": -1, "-1G": -1, "0": -1} {
+		if got, err := ParseSize(text); got != want && (want >= 0 || err == nil) {
+			t.Errorf("%q: %d %v", text, got, err)
+		}
+	}
+	for text, want := range map[string]time.Duration{"": 0, "90s": 90 * time.Second, "1h30m": 90 * time.Minute, "10": -1, "0s": -1} {
+		if got, err := ParseTime(text); got != want && (want >= 0 || err == nil) {
+			t.Errorf("%q: %s %v", text, got, err)
+		}
+	}
+}
+
+func TestSettings(t *testing.T) {
+	top := Settings{Image: "python:3.14", Memory: "1G", Env: map[string]string{"A": "1", "B": "2"}, Get: []string{"x"}}
+	got := top.With(Settings{Native: true, Env: map[string]string{"B": "3"}, Get: []string{}})
+	if got.Image != "" || !got.Native || got.Memory != "1G" || got.Env["A"]+got.Env["B"] != "13" || len(got.Get) != 0 {
+		t.Errorf("%+v", got)
+	}
+	if top.Env["B"] != "2" {
+		t.Error("the settings of the project were changed")
+	}
+	argv, _ := Settings{Run: "go test\n"}.Command([]string{"-run", "A B"})
+	if strings.Join(argv, "|") != `sh|-c|go test "$@"|sh|-run|A B` {
+		t.Errorf("%q", argv)
+	}
+	if (Settings{Image: "a", Native: true}).Check() == nil {
+		t.Error("both an image and native were taken")
+	}
+}
+
+func TestList(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := t.TempDir()
+	for _, p := range []string{"a.go", ".gitignore", ".env", ".env.example", "deep/x.pem", "new.txt", "ignored/big.bin",
+		"node_modules/m.js", "gone.txt", "тест.txt", "-dash", "sp ace"} {
+		os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755)
+		os.WriteFile(filepath.Join(root, p), []byte(p), 0o644)
+	}
+	os.WriteFile(filepath.Join(root, ".gitignore"), []byte("ignored/\n"), 0o644)
+	for _, args := range [][]string{{"init", "-q"}, {"add", "a.go", ".env", "deep", "gone.txt"}} {
+		c := exec.Command("git", args...)
+		c.Dir = root
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("%s", out)
+		}
+	}
+	os.Remove(filepath.Join(root, "gone.txt"))
+	check := func(include, exclude []string, want, secrets string) {
+		t.Helper()
+		l, err := List(root, include, exclude)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, f := range l.Files {
+			got = append(got, f.Path)
+		}
+		if strings.Join(got, "|") != want || strings.Join(l.Secrets, "|") != secrets {
+			t.Errorf("include %q exclude %q:\n%q %q", include, exclude, got, l.Secrets)
+		}
+	}
+	check(nil, nil, "-dash|.env.example|.gitignore|a.go|new.txt|sp ace|тест.txt", ".env|deep/x.pem")
+	check([]string{"ignored", ".env"}, []string{"*.txt", "-dash"}, ".env|.env.example|.gitignore|a.go|ignored/big.bin|sp ace", "deep/x.pem")
+	check([]string{"*.bin"}, []string{"*.txt", "-dash"}, ".env.example|.gitignore|a.go|ignored/big.bin|sp ace", ".env|deep/x.pem")
+	if _, err := List(root, []string{"../x"}, nil); err == nil {
+		t.Error("a file outside the project was taken")
+	}
+	// A second look takes the hashes from the cache and still sees a change.
+	os.WriteFile(filepath.Join(root, "a.go"), []byte("b.go"), 0o644)
+	os.Chtimes(filepath.Join(root, "a.go"), time.Now(), time.Now().Add(time.Second))
+	before, _ := List(root, nil, nil)
+	os.WriteFile(filepath.Join(root, "a.go"), []byte("c.go"), 0o644)
+	after, _ := List(root, nil, nil)
+	if before.Files[3].Hash == after.Files[3].Hash {
+		t.Error("a change of the same size was missed")
+	}
+}

@@ -1,0 +1,541 @@
+// Package e2e runs the real offlap against a server. By default the server is this machine behind
+// a stand-in for ssh, which can also break the connection. With OFFLAP_TEST_ADDRESS it is a real one.
+package e2e
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+)
+
+var bin, fake string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "offlap-e2e-")
+	if err != nil {
+		panic(err)
+	}
+	must := func(c *exec.Cmd) {
+		c.Dir = ".."
+		if out, err := c.CombinedOutput(); err != nil {
+			fmt.Printf("%v: %v\n%s", c.Args, err, out)
+			os.Exit(1)
+		}
+	}
+	bin = os.Getenv("OFFLAP_TEST_BIN")
+	if bin == "" {
+		must(exec.Command("scripts/build.sh"))
+		bin, _ = filepath.Abs("../dist/offlap")
+	}
+	fake = filepath.Join(dir, "ssh")
+	must(exec.Command("go", "build", "-o", fake, "./e2e/fakessh"))
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// box is a laptop with a project and a server.
+type box struct {
+	*testing.T
+	dir, server string
+	env         []string
+	real        bool
+}
+
+type answer struct {
+	code     int
+	out, err string
+	took     time.Duration
+}
+
+func newBox(t *testing.T) *box {
+	t.Parallel()
+	dir := t.TempDir()
+	dir, _ = filepath.EvalSymlinks(dir)
+	b := &box{T: t, dir: filepath.Join(dir, "project"), server: filepath.Join(dir, "server")}
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); name != "CLAUDECODE" && !strings.HasPrefix(name, "CODEX") && !strings.HasPrefix(name, "OFFLAP_") && name != "AI_AGENT" {
+			b.env = append(b.env, kv)
+		}
+	}
+	b.env = append(b.env, "XDG_CONFIG_HOME="+dir+"/config", "XDG_STATE_HOME="+dir+"/state")
+	address := os.Getenv("OFFLAP_TEST_ADDRESS")
+	if b.real = address != ""; !b.real {
+		address = "me@test"
+		b.env = append(b.env, "OFFLAP_SSH="+fake, "OFFLAP_TEST_SERVER="+b.server, "OFFLAP_TEST_DOWN="+dir+"/down")
+	}
+	b.write("a.txt", "hello\n")
+	b.sh("git init -q && git add -A")
+	b.ok("server", "add", "box", address)
+	t.Cleanup(func() {
+		if !b.real {
+			b.offlap("clean", "--all", "--yes")
+			if out, _ := exec.Command("pgrep", "-fl", b.server).Output(); len(out) > 0 {
+				t.Errorf("left running:\n%s", out)
+			}
+		} else {
+			b.offlap("clean", "--yes")
+		}
+	})
+	return b
+}
+
+func (b *box) write(name, text string) {
+	b.Helper()
+	p := filepath.Join(b.dir, name)
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+		b.Fatal(err)
+	}
+}
+
+func (b *box) read(name string) string {
+	data, _ := os.ReadFile(filepath.Join(b.dir, name))
+	return string(data)
+}
+
+func (b *box) sh(script string) {
+	b.Helper()
+	c := exec.Command("sh", "-c", script)
+	c.Dir = b.dir
+	if out, err := c.CombinedOutput(); err != nil {
+		b.Fatalf("%s: %v\n%s", script, err, out)
+	}
+}
+
+func (b *box) command(args ...string) *exec.Cmd {
+	c := exec.Command(bin, args...)
+	c.Dir, c.Env = b.dir, b.env
+	return c
+}
+
+func (b *box) offlap(args ...string) answer {
+	b.Helper()
+	var out, errs bytes.Buffer
+	c := b.command(args...)
+	c.Stdout, c.Stderr = &out, &errs
+	began := time.Now()
+	c.Run()
+	return answer{c.ProcessState.ExitCode(), out.String(), errs.String(), time.Since(began)}
+}
+
+func (b *box) want(code int, args ...string) answer {
+	b.Helper()
+	a := b.offlap(args...)
+	if a.code != code {
+		b.Fatalf("offlap %q: code %d, want %d\n%s\n%s", args, a.code, code, a.out, a.err)
+	}
+	return a
+}
+
+func (b *box) ok(args ...string) answer { b.Helper(); return b.want(0, args...) }
+
+type result struct {
+	ID       string   `json:"id"`
+	State    string   `json:"state"`
+	Outcome  string   `json:"outcome"`
+	ExitCode *int     `json:"exit_code"`
+	Message  string   `json:"message"`
+	Notes    []string `json:"notes"`
+	WaitsFor []string `json:"waits_for"`
+	Tail     []string `json:"tail"`
+	Seconds  float64  `json:"seconds"`
+	Results  []struct{ Path, SHA256, Left string }
+}
+
+func (b *box) json(code int, args ...string) result {
+	b.Helper()
+	a := b.want(code, args...)
+	var r result
+	if err := json.Unmarshal([]byte(a.out), &r); err != nil {
+		b.Fatalf("offlap %q: %v\n%s", args, err, a.out)
+	}
+	return r
+}
+
+func (b *box) until(what string, f func() bool) {
+	b.Helper()
+	for range 150 {
+		if f() {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	b.Fatalf("did not happen: %s", what)
+}
+
+func TestCommand(t *testing.T) {
+	b := newBox(t)
+	args := []string{"a b", `"q"`, "$HOME", "it's", "*", `\n`, "", "[x]", "ü"}
+	a := b.want(7, append([]string{"run", "--", "sh", "-c", `printf '<%s>\n' "$@"; echo problem >&2; exit 7`, "sh"}, args...)...)
+	want := "<" + strings.Join(args, ">\n<") + ">\nproblem\n"
+	if a.out != want {
+		t.Errorf("got %q, want %q", a.out, want)
+	}
+	b.write("sub/dir/x", "deep\n")
+	c := b.command("run", "cat x && pwd")
+	c.Dir = filepath.Join(b.dir, "sub/dir")
+	out, err := c.Output()
+	if err != nil || !strings.HasPrefix(string(out), "deep\n") || !strings.HasSuffix(string(out), "/files/sub/dir\n") {
+		t.Errorf("in a subdirectory: %v %q", err, out)
+	}
+	if a := b.want(127, "run", "--", "no-such-command"); !strings.Contains(a.out, "no such command") {
+		t.Errorf("no explanation: %q", a.out)
+	}
+	b.want(119, "run")
+	b.want(119, "run", "--memory", "lots", "--", "true")
+	b.want(119, "run", "--unknown", "--", "true")
+}
+
+func TestScript(t *testing.T) {
+	b := newBox(t)
+	c := b.command("run", "--script", "-", "one", "two words")
+	c.Stdin = strings.NewReader("#!/bin/sh\necho \"$# $2\"\ncat a.txt\nexit 3\n")
+	out, _ := c.Output()
+	if string(out) != "2 two words\nhello\n" || c.ProcessState.ExitCode() != 3 {
+		t.Errorf("code %d, %q", c.ProcessState.ExitCode(), out)
+	}
+}
+
+func TestRepeat(t *testing.T) {
+	b := newBox(t)
+	for i := range 300 {
+		b.write(fmt.Sprintf("many/%d.txt", i), fmt.Sprint("file ", i))
+	}
+	b.write("gone.txt", "gone")
+	b.ok("run", "--", "sh", "-c", "touch extra; mkdir -p .venv node_modules/x; echo 1 > .venv/kept; echo changed > a.txt")
+	os.Remove(filepath.Join(b.dir, "gone.txt"))
+	fresh := fmt.Sprint("new", time.Now().UnixNano()) // not on the server from an earlier test
+	b.write("many/7.txt", fresh)
+	a := b.ok("run", "--", "sh", "-c", "cat a.txt many/7.txt .venv/kept; ls; ls many | wc -l")
+	if !strings.Contains(a.err, "sent 1 file,") {
+		t.Errorf("more than the change was sent: %s", a.err)
+	}
+	got := strings.Join(strings.Fields(a.out), " ")
+	if got != "hello "+fresh+"1 a.txt many node_modules 300" {
+		t.Errorf("the directory is not as on the laptop: %q", got)
+	}
+	if a := b.ok("run", "--fresh", "--", "ls", "-A"); strings.TrimSpace(a.out) != "a.txt\nmany" {
+		t.Errorf("--fresh left something: %q", a.out)
+	}
+	if !b.real && a.took > 3*time.Second {
+		t.Errorf("a repeated run took %s", a.took)
+	}
+}
+
+func TestLaptopGone(t *testing.T) {
+	b := newBox(t)
+	id := strings.TrimSpace(b.ok("run", "-d", "--get", "out/*", "--", "sh", "-c",
+		"for i in 1 2 3 4 5; do echo line $i; sleep 1; done; mkdir -p out; echo made > out/file; exit 5").out)
+	if r := b.json(121, "wait", id, "--wait", "1s", "--json"); r.State != "running" && r.State != "preparing" {
+		t.Errorf("state %q", r.State)
+	}
+	// A client that is killed in the middle.
+	c := b.command("wait", id)
+	c.Start()
+	time.Sleep(time.Second)
+	c.Process.Kill()
+	c.Wait()
+	a := b.want(5, "wait", id)
+	if a.out != "line 1\nline 2\nline 3\nline 4\nline 5\n" {
+		t.Errorf("output: %q", a.out)
+	}
+	if b.read("out/file") != "made\n" {
+		t.Error("the result did not come")
+	}
+	if a := b.ok("logs", id, "--grep", "[24]$"); a.out != "2:line 2\n4:line 4\n" {
+		t.Errorf("grep: %q", a.out)
+	}
+	if a := b.ok("logs", "--tail", "2"); a.out != "line 4\nline 5\n" {
+		t.Errorf("tail: %q", a.out)
+	}
+	if a := b.ok("logs", id, "--from", "21"); a.out != "line 4\nline 5\n" {
+		t.Errorf("from: %q", a.out)
+	}
+	if a := b.ok("list"); !strings.Contains(a.out, id) || !strings.Contains(a.out, "failed (5)") {
+		t.Errorf("list: %s", a.out)
+	}
+}
+
+func TestSecrets(t *testing.T) {
+	b := newBox(t)
+	value := fmt.Sprintf("hidden-%d", time.Now().UnixNano())
+	b.write(".env", "TOKEN="+value)
+	b.write("deep/server.key", value)
+	b.write("ignored.txt", value)
+	b.write(".gitignore", "ignored.txt\n")
+	b.sh("git add -f .env")
+	b.env = append(b.env, "MY_TOKEN="+value)
+	if a := b.ok("files"); strings.Contains(a.out, "key") || strings.Contains(a.out, "ignored.txt") || strings.Contains(a.out, ".env") {
+		t.Errorf("files: %s", a.out)
+	}
+	script := `[ "$MY_TOKEN" = "$(cat a.txt)" ] && echo same; ls -A; ps -axww -o args > .ps; echo "seen $(grep -c -f a.txt .ps)"; rm .ps`
+	b.write("a.txt", value)
+	a := b.ok("run", "--secret", "MY_TOKEN", "--", "sh", "-c", script)
+	if !strings.HasPrefix(a.out, "same\n") || !strings.HasSuffix(a.out, "seen 0\n") || strings.Contains(a.out, value) || strings.Contains(a.out, "server.key") {
+		t.Errorf("output: %s", a.out)
+	}
+	if !b.real {
+		b.write("a.txt", "nothing")
+		b.ok("clean", "--yes")
+		b.ok("run", "--secret", "MY_TOKEN", "--", "true")
+		out, _ := exec.Command("grep", "-rl", value, b.server).Output()
+		for f := range strings.FieldsSeq(string(out)) {
+			if !strings.Contains(f, "/blobs/") {
+				t.Errorf("the secret is on the disk of the server: %s", f)
+			}
+		}
+	}
+	b.want(119, "run", "--secret", "NOT_THERE", "--", "true")
+	if a := b.ok("run", "--include", "ignored.txt", "--", "cat", "ignored.txt"); a.out != value {
+		t.Errorf("include: %q", a.out)
+	}
+}
+
+func TestTogether(t *testing.T) {
+	b := newBox(t)
+	b.write("a.txt", "one")
+	first := strings.TrimSpace(b.ok("run", "-d", "--memory", "100M", "--", "sh", "-c", "sleep 3; cat a.txt; echo -one >> a.txt; cat a.txt").out)
+	b.write("a.txt", "two")
+	second := strings.TrimSpace(b.ok("run", "-d", "--memory", "100M", "--", "sh", "-c", "echo -two >> a.txt; sleep 3; cat a.txt").out)
+	if a := b.ok("wait", first); a.out != "oneone-one\n" {
+		t.Errorf("first: %q", a.out)
+	}
+	if a := b.ok("wait", second); a.out != "two-two\n" {
+		t.Errorf("second: %q", a.out)
+	}
+}
+
+func TestQueue(t *testing.T) {
+	b := newBox(t)
+	if b.real {
+		t.Skip("others may use the server")
+	}
+	all := []string{"run", "-d", "--memory", "50%"}
+	info := b.ok("server", "list", "--json").out
+	m := regexp.MustCompile(`"memory": (\d+)`).FindStringSubmatch(info)
+	if m == nil {
+		t.Fatal(info)
+	}
+	var total int64
+	fmt.Sscan(m[1], &total)
+	all[3] = fmt.Sprintf("%dM", total*6/10>>20)
+	first := strings.TrimSpace(b.ok(append(all, "--", "sleep", "3")...).out)
+	second := strings.TrimSpace(b.ok(append(all, "--", "echo", "after")...).out)
+	b.until("the second run waits", func() bool {
+		r := b.json(0, "show", second, "--json")
+		return r.State == "queued" && len(r.WaitsFor) == 1 && r.WaitsFor[0] == first
+	})
+	b.want(124, append([]string{"run", "--no-wait"}, append(all[2:], "--", "true")...)...)
+	if a := b.ok("wait", second); a.out != "after\n" {
+		t.Errorf("second: %q", a.out)
+	}
+	if r := b.json(0, "show", first, "--json"); r.State != "done" {
+		t.Errorf("the first was not done: %q", r.State)
+	}
+	b.want(119, "run", "--memory", fmt.Sprintf("%dM", total>>20), "--", "true")
+}
+
+func TestLimits(t *testing.T) {
+	b := newBox(t)
+	r := b.json(123, "run", "--json", "--memory", "100M", "--", "sh", "-c", "echo start; tail /dev/zero; echo after")
+	if r.Outcome != "memory" || !strings.Contains(r.Message, "100 MB") || len(r.Tail) != 1 {
+		t.Errorf("memory: %+v", r)
+	}
+	r = b.json(123, "run", "--json", "--time", "2s", "--", "sh", "-c", "trap '' TERM; while :; do echo x; sleep 0.5; done")
+	if r.Outcome != "time" || r.Seconds < 2 {
+		t.Errorf("time: %+v", r)
+	}
+	r = b.json(123, "run", "--json", "--silence", "2s", "--", "sh", "-c", "echo start; sleep 60")
+	if r.Outcome != "silence" || r.Seconds > 10 {
+		t.Errorf("silence: %+v", r)
+	}
+}
+
+func TestStop(t *testing.T) {
+	b := newBox(t)
+	name := fmt.Sprintf("61%d", time.Now().UnixNano()%1e6)
+	id := strings.TrimSpace(b.ok("run", "-d", "--", "sh", "-c", "(sleep "+name+" &) ; (sh -c 'sleep "+name+" & sleep "+name+"' &); echo up; sleep "+name).out)
+	b.until("the run works", func() bool { return strings.Contains(b.ok("logs", id).out, "up") })
+	time.Sleep(1500 * time.Millisecond)
+	b.ok("stop", id)
+	r := b.json(123, "wait", id, "--json")
+	if r.Outcome != "stopped" {
+		t.Errorf("%+v", r)
+	}
+	if !b.real {
+		if out, _ := exec.Command("pgrep", "-fl", "sleep "+name).Output(); len(out) > 0 {
+			t.Errorf("left:\n%s", out)
+		}
+	}
+	// What a command leaves in the background ends with it.
+	b.ok("run", "--", "sh", "-c", "sleep "+name+" >/dev/null 2>&1 & sleep 1.5; echo done")
+	if !b.real {
+		if out, _ := exec.Command("pgrep", "-fl", "sleep "+name).Output(); len(out) > 0 {
+			t.Errorf("left after a normal end:\n%s", out)
+		}
+	}
+}
+
+func TestResults(t *testing.T) {
+	b := newBox(t)
+	b.write("src.txt", "mine")
+	make := `mkdir -p dist/deep; echo A > dist/a.bin; head -c 3000000 /dev/urandom > dist/deep/big; chmod 755 dist/a.bin; ln -s a.bin dist/link; echo theirs > src.txt; cksum < dist/deep/big`
+	a := b.ok("run", "--get", "dist", "--get", "src.txt", "--get", "nothing/*", "--", "sh", "-c", make)
+	if b.read("src.txt") != "mine" || !strings.Contains(a.err, "not written: src.txt") {
+		t.Errorf("a file of the project was replaced: %s", a.err)
+	}
+	if !strings.Contains(a.err, `no file matches "nothing/*"`) {
+		t.Errorf("no word about a missing result: %s", a.err)
+	}
+	b.sh("[ -x dist/a.bin ] && [ \"$(readlink dist/link)\" = a.bin ] && [ \"$(cksum < dist/deep/big)\" = '" + strings.TrimSpace(a.out) + "' ]")
+	b.ok("get", "--to", "elsewhere")
+	if b.read("elsewhere/src.txt") != "theirs\n" || b.read("elsewhere/dist/a.bin") != "A\n" {
+		t.Error("get --to")
+	}
+	b.ok("get", "--overwrite")
+	if b.read("src.txt") != "theirs\n" {
+		t.Error("get --overwrite")
+	}
+}
+
+func TestPrepare(t *testing.T) {
+	b := newBox(t)
+	b.write("requirements.txt", "one")
+	b.write("offlap.toml", `
+prepare = "mkdir -p .venv; cat requirements.txt > .venv/made; echo preparing; date >> .venv/times"
+[env]
+WHO = "world"
+[tasks.test]
+run = "cat .venv/made; echo; wc -l < .venv/times; echo hello $WHO"
+[tasks.list]
+run = ["printf", "%s;"]
+[tasks.bad]
+run = "true"
+prepare = "echo broken >&2; exit 9"
+`)
+	got := func(a answer) string { return strings.Join(strings.Fields(a.out), " ") }
+	a := b.ok("run", "test")
+	if got(a) != "one 1 hello world" || !strings.Contains(a.err, "preparing") {
+		t.Errorf("first: %q %q", a.out, a.err)
+	}
+	if a := b.ok("run", "test"); got(a) != "one 1 hello world" {
+		t.Errorf("the environment was made again: %q", a.out)
+	}
+	b.write("requirements.txt", "two")
+	if a := b.ok("run", "test", "--env", "WHO=you"); got(a) != "two 2 hello you" {
+		t.Errorf("a change was missed: %q", a.out)
+	}
+	if a := b.ok("run", "list", "--", "a b", "-x"); a.out != "a b;-x;" {
+		t.Errorf("arguments of a task: %q", a.out)
+	}
+	r := b.json(122, "run", "bad", "--json")
+	if r.Outcome != "prepare-failed" || r.ExitCode != nil || len(r.Tail) != 1 || r.Tail[0] != "broken" {
+		t.Errorf("%+v", r)
+	}
+	b.write("offlap.toml", "[tasks.test]\nrun = 'true'\nmemmory = '1G'\n")
+	if a := b.want(119, "run", "test"); !strings.Contains(a.err, "line 3") {
+		t.Errorf("no line in %q", a.err)
+	}
+}
+
+func TestBadConnection(t *testing.T) {
+	b := newBox(t)
+	if b.real {
+		t.Skip("needs the stand-in for ssh")
+	}
+	for i := range 40 {
+		b.write(fmt.Sprintf("data/%d", i), strings.Repeat(fmt.Sprintf("%d %d\n", i, i*i), 3000))
+	}
+	b.env = append(b.env, "OFFLAP_TEST_CUT=400000", "OFFLAP_TEST_DELAY=1")
+	want := &strings.Builder{}
+	for i := 1; i <= 60000; i++ {
+		fmt.Fprintf(want, "line %d\n", i)
+	}
+	a := b.want(4, "run", "--get", "copy", "--", "sh", "-c",
+		"echo x >> .venv-count; cat data/* > copy; awk 'BEGIN{for(i=1;i<=60000;i++) print \"line \" i}'; exit 4")
+	if a.out != want.String() {
+		t.Errorf("the output has %d bytes, want %d", len(a.out), want.Len())
+	}
+	if !strings.Contains(a.err, "is lost") {
+		t.Errorf("the connection never broke, the test shows nothing: %s", a.err)
+	}
+	b.sh("ls data | sort > /dev/null; cat data/* | cmp - copy")
+	if n := strings.Count(b.ok("list").out, "failed (4)"); n != 1 {
+		t.Errorf("%d runs instead of one", n)
+	}
+}
+
+func TestFrozenConnection(t *testing.T) {
+	b := newBox(t)
+	if b.real || testing.Short() {
+		t.Skip("needs the stand-in for ssh and 20 seconds")
+	}
+	b.env = append(b.env, "OFFLAP_TEST_STALL=9000")
+	a := b.ok("run", "--", "sh", "-c", "for i in 1 2 3 4 5 6; do echo $i; head -c 1500 /dev/zero | tr '\\0' .; echo; sleep 0.3; done")
+	if !strings.Contains(a.err, "is lost") || !strings.Contains(a.err, "is back") {
+		t.Errorf("nothing about the connection: %s", a.err)
+	}
+	if n := strings.Count(a.out, "\n"); n != 12 || a.took > 40*time.Second {
+		t.Errorf("%d lines in %s", n, a.took)
+	}
+}
+
+func TestNoServer(t *testing.T) {
+	b := newBox(t)
+	if b.real {
+		t.Skip("needs the stand-in for ssh")
+	}
+	os.WriteFile(filepath.Join(filepath.Dir(b.dir), "down"), nil, 0o600)
+	a := b.want(120, "run", "--", "touch", "here")
+	if !strings.Contains(a.err, "Network is unreachable") || b.read("here") != "" {
+		t.Errorf("%s", a.err)
+	}
+	os.Remove(filepath.Join(filepath.Dir(b.dir), "down"))
+	b.ok("server", "add", "other", "me@other")
+	if a := b.want(119, "run", "--", "true"); !strings.Contains(a.err, "--on") || !strings.Contains(a.err, "processors") {
+		t.Errorf("no list of servers: %s", a.err)
+	}
+	b.ok("run", "--on", "other", "--", "true")
+}
+
+func TestLost(t *testing.T) {
+	b := newBox(t)
+	if b.real {
+		t.Skip("kills the supervisor")
+	}
+	id := strings.TrimSpace(b.ok("run", "-d", "--", "sh", "-c", "echo before; sleep 14").out)
+	b.until("the run works", func() bool { return strings.Contains(b.ok("logs", id).out, "before") })
+	exec.Command("pkill", "-KILL", "-f", "supervise "+id).Run()
+	r := b.json(123, "wait", id, "--json")
+	if r.Outcome != "lost" || len(r.Tail) != 1 {
+		t.Errorf("%+v", r)
+	}
+	time.Sleep(3 * time.Second)
+}
+
+func TestClean(t *testing.T) {
+	b := newBox(t)
+	b.ok("run", "--", "true")
+	b.want(119, "clean")
+	if a := b.ok("clean", "--dry-run"); !strings.Contains(a.out, "work directory") {
+		t.Errorf("%s", a.out)
+	}
+	b.ok("clean", "--yes")
+	if a := b.ok("list"); !strings.Contains(a.err, "no runs") {
+		t.Errorf("%s%s", a.out, a.err)
+	}
+	if !b.real {
+		b.ok("clean", "--all", "--yes")
+		if _, err := os.Stat(b.server); err == nil {
+			t.Errorf("%s is still there", b.server)
+		}
+	}
+}

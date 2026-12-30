@@ -1,0 +1,132 @@
+package main
+
+var help = map[string]string{
+	"": `
+offlap runs tests and builds of your project on another machine over SSH.
+The run belongs to that machine: close the laptop, come back later, take the result.
+
+  offlap server add box me@buildbox.example.com   write down a machine
+  offlap run -- pytest -q                          run a command there on your files
+  offlap run test                                  run a task from offlap.toml
+
+Commands
+  run      send the project, run a command, show its output, return its exit code
+  wait     wait for a run that was started earlier and show its result
+  list     runs of this project
+  show     everything about one run
+  logs     output of a run: the last lines, a search, all of it
+  get      bring back the files a run made
+  stop     stop a run with all its processes
+  files    which files would be sent
+  server   machines to run on and what they can do
+  clean    remove old runs, work directories and caches from a server
+
+RUN in a command is the name offlap prints at the start. Without it the last run of this project
+is meant. More about a command: offlap help run
+
+Exit codes: the one of your command, or
+  119 wrong call           120 no connection, a started run goes on
+  121 still running        122 the environment was not made
+  123 ended by a limit, by "stop" or by a restart of the server
+  124 the server is busy   125 offlap itself failed
+`,
+	"run": `
+offlap run [flags] -- COMMAND [ARGUMENTS]     run a command in the project directory
+offlap run [flags] TASK [-- ARGUMENTS]        run a task from offlap.toml
+offlap run [flags] --script FILE [ARGUMENTS]  run a script of the laptop, "-" reads it from stdin
+
+A command of one argument with spaces goes to the shell: offlap run 'make && make test'
+Ctrl-C leaves the run going. Stop it with: offlap stop
+
+Where
+  --on NAME            server; needed when you have several (see: offlap server list)
+  --image IMAGE        in a container of this image, with Podman
+  --containerfile FILE in a container of the image built from this file
+  --native             on the machine itself (the usual way)
+  --platform OS/ARCH   another architecture of the image, for example linux/arm64
+  --user UID           user inside the container
+  --dir DIR            directory inside the project; usually the one you are in
+
+What it gets
+  --env NAME=VALUE     variable; --env NAME takes the value from the laptop
+  --secret NAME        variable from the laptop whose value is never shown or stored
+  --prepare COMMAND    make the environment first; repeated only when its files change
+  --include PATTERN    send files that git ignores or that look like secrets
+  --exclude PATTERN    do not send these files
+  --keep PATTERN       leave these files on the server for the next run
+  --cache DIR          directory of the container that stays between runs
+  --fresh              forget what earlier runs left
+
+What comes back
+  --get PATTERN        files to bring back, for example 'dist/*.whl'
+  --to DIR             put them here and not into the project
+  --overwrite          may replace files of the project
+
+Limits
+  --memory 4G  --cpus 8  --time 30m  --silence 10m (no output for so long)
+
+How to wait
+  -d, --detach         print the name of the run and leave
+  --wait 5m            leave after this time with code 121, the run goes on
+  --no-wait            do not stand in the queue: code 124 when the server is busy
+  -s, --short          only the last lines and the result; usual for AI agents
+  --full               all output as it comes; usual for people
+  --tail N             how many last lines --short shows (30)
+  --json               the result as JSON
+`,
+	"wait": `
+offlap wait [RUN] [--wait 5m] [--short | --full] [--tail N] [--to DIR] [--overwrite] [--json]
+
+Waits for the end of a run, shows its output and returns its exit code. Works from another terminal
+and after the laptop was off. Leaves with code 121 when the time of --wait is over.
+`,
+	"list": `
+offlap list [--all] [--on NAME] [--json]
+
+Runs of this project, the newest first. --all shows every project, --on asks one server.
+`,
+	"show": `
+offlap show [RUN] [--json]
+
+State of a run, its exit code and why it ended, which code it was, time, memory, results.
+`,
+	"logs": `
+offlap logs [RUN] [--tail N] [--grep REGEXP [--context N]] [--from BYTE] [--follow] [--prepare]
+
+Output of a run, also while it goes. The search happens on the server, nothing is run again.
+  offlap logs --tail 100
+  offlap logs --grep 'FAILED|Error' --context 5
+  --prepare            output of the preparation, not of the command
+`,
+	"get": `
+offlap get [RUN] [--to DIR] [--overwrite] [--json]
+
+Brings back the files the run was told to keep with --get. SHA-256 is checked. Files of the project
+itself stay as they are unless --overwrite is given.
+`,
+	"stop": `
+offlap stop [RUN]
+
+Stops the run with all its processes. Its output stays.
+`,
+	"files": `
+offlap files [--include PATTERN] [--exclude PATTERN] [--json]
+
+Files that would go to the server: what git tracks or would add. Files that look like secrets
+(.env, *.pem, *.key, id_*, tokens) stay on the laptop unless --include names them.
+`,
+	"server": `
+offlap server list [--json]             machines and what each can do
+offlap server add NAME ADDRESS          ADDRESS is what you give to ssh: user@host, a name from
+                                        ~/.ssh/config or ssh://user@host:port
+offlap server remove NAME
+`,
+	"clean": `
+offlap clean [--on NAME] [--all] [--dry-run] [--yes] [--json]
+
+Removes from the server the finished runs, work directories and caches of this project.
+  --all                everything offlap has on the server, of all projects, with the helper
+  --dry-run            only show what would be removed
+Old things go by themselves after 14 days or when the disk gets full.
+`,
+}

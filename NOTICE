@@ -1,0 +1,10 @@
+offlap
+Copyright 2026 pipzic
+
+The programs contain these libraries:
+
+  github.com/hashicorp/yamux   Mozilla Public License 2.0   https://github.com/hashicorp/yamux
+  github.com/BurntSushi/toml   MIT                          https://github.com/BurntSushi/toml
+  golang.org/x/sys, x/term     BSD 3-Clause                 https://golang.org/x
+
+yamux is used without changes; its source is at the address above, in the version go.mod names.
