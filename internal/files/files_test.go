@@ -97,7 +97,7 @@ func TestLayout(t *testing.T) {
 			t.Errorf("got %q, want %q", strings.Join(got, " "), want)
 		}
 	}
-	keep := NewGlobs([]string{"node_modules"})
+	keep := Keep{Globs: NewGlobs([]string{"node_modules"})}
 	one := Manifest{file("a", "1"), file("d/b", "2"), {Path: "link", Link: "a"}}
 	if err := s.Layout(dir, one, nil, keep); err != nil {
 		t.Fatal(err)
@@ -121,7 +121,34 @@ func TestLayout(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("a=1 node_modules/m=kept")
-	if err := s.Layout(dir, Manifest{file("../out", "x")}, nil, nil); err == nil {
+	// What a preparation made stays by its path, also where the project has no files any more.
+	four := Manifest{file("a", "1"), file("src/x", "7")}
+	if err := s.Layout(dir, four, one[:1], Keep{}); err != nil {
+		t.Fatal(err)
+	}
+	write("env/bin/tool", "made")
+	write("src/gen[1]/y", "made")
+	made := four.Extra(dir)
+	if strings.Join(made, " ") != "env src/gen[1]" {
+		t.Errorf("made %q", made)
+	}
+	write("src/junk", "x")
+	write("deep/env/junk", "x")
+	if err := s.Layout(dir, one[:1], four, Keep{Paths: made}); err != nil {
+		t.Fatal(err)
+	}
+	check("a=1 env/bin/tool=made src/gen[1]/y=made")
+	// The project gets a file there and loses it again.
+	five := Manifest{file("a", "1"), file("env/ours", "8")}
+	if err := s.Layout(dir, five, one[:1], Keep{Paths: made}); err != nil {
+		t.Fatal(err)
+	}
+	check("a=1 env/bin/tool=made env/ours=8 src/gen[1]/y=made")
+	if err := s.Layout(dir, one[:1], five, Keep{Paths: made}); err != nil {
+		t.Fatal(err)
+	}
+	check("a=1 env/bin/tool=made src/gen[1]/y=made")
+	if err := s.Layout(dir, Manifest{file("../out", "x")}, nil, Keep{}); err == nil {
 		t.Error("a path outside the directory was taken")
 	}
 }

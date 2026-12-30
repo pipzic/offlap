@@ -143,8 +143,9 @@ offlap run test -- -k login     # more arguments for the command
 All settings with examples: `offlap help file`.
 
 `prepare` runs once and again only when the files it depends on change (`prepare_inputs`; by default
-the usual ones: `requirements*.txt`, `pyproject.toml`, `package-lock.json`, `go.sum`, …). Directories
-like `.venv`, `node_modules` and `target` stay on the server between runs; add yours with `keep`.
+the usual ones: `requirements*.txt`, `pyproject.toml`, `package-lock.json`, `go.sum`, …) or when
+something it made is gone. What it made stays on the server between runs, and so do directories like
+`.venv`, `node_modules` and `target`; add yours with `keep`.
 
 ### What tests need around them
 
@@ -189,7 +190,9 @@ looks like a secret. offlap says what it did not write and why. Nothing is ever 
 
 Every run has a memory limit; unless you say otherwise it is half of what the machine can give, so
 two such runs work side by side. Runs whose limits fit together work at the same time, each in its
-own directory; the others wait in the order they came, and offlap says for whom. A run over its memory ends alone and says so.
+own directory; the others wait in the order they came, and offlap says for whom and why. What counts
+is the limit, not the memory in use, so give a small task a small one and it need not wait. A run over
+its memory ends alone and says so.
 
 ### Exit codes
 

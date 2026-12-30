@@ -39,7 +39,8 @@ Exit codes: the one of your command, or
 	"run": `
 offlap run [flags] -- COMMAND [ARGUMENTS]     run a command in the project directory
 offlap run [flags] TASK [-- ARGUMENTS]        run a task from offlap.toml
-offlap run [flags] --script FILE [ARGUMENTS]  run a script of the laptop, "-" reads it from stdin
+offlap run [flags] --script FILE [ARGUMENTS]  run a script of the laptop, "-" reads it from stdin; it
+                                              goes to sh when it does not begin with #!/bin/bash or so
 
 A command of one argument with spaces goes to the shell: offlap run 'make && make test'
 Ctrl-C leaves the run going. Stop it with: offlap stop
@@ -69,7 +70,9 @@ What it gets
   --keep PATTERN       leave these files on the server for the next run
   --cache DIR          directory of the container that stays between runs
   --tmpfs DIR          directory of the container in memory, for example /tmp for a test database
-                       on a slow disk; its files count as memory of the run
+                       on a slow disk; its files count as memory of the run where the system keeps
+                       the limits (see: offlap doctor). Without a container only /tmp and only on
+                       Linux; the command finds it as $TMPDIR
   --fresh              forget what earlier runs left
 
 What comes back
@@ -111,14 +114,15 @@ Where it runs
   native = true           on the machine itself, when the lines above say otherwise
   platform = "linux/arm64"   user = "1000"   dir = "backend"   name = "shop" (of the project)
 What it gets
-  prepare = "..."         in a container only what goes into the project directory stays
+  prepare = "..."         in a container only what goes into the project directory stays; there it
+                          stays for all runs until prepare runs again
   prepare_inputs = ["requirements*.txt"]    files that make prepare run again when they change
   env = { NAME = "value" }   secrets = ["TOKEN"] (names of variables of the laptop)
   include = ["*.gen"]   exclude = ["docs/"]   git = true
 What stays and comes back
   keep = [".venv"]        paths of the project that stay on the server for the next run
   cache = ["/root/.cache"]   directories of the container that stay between runs
-  tmpfs = ["/tmp"]        directories of the container in memory
+  tmpfs = ["/tmp"]        directories of the container in memory; without one: $TMPDIR (Linux)
   get = ["dist/*"]
 Limits
   memory = "4G"   cpus = 8   time = "30m"   silence = "10m"

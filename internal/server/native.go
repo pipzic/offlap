@@ -12,10 +12,36 @@ import (
 // native runs the command on the machine itself, with the tools the user has there.
 type native struct {
 	*supervisor
-	beside *podman // holds the services
+	beside   *podman // holds the services
+	inMemory bool    // the temporary files
 }
 
-func (n *native) tmp() string { return n.home.run(n.id, "tmp") }
+func (n *native) tmp() string {
+	if n.inMemory {
+		return memoryDir(n.id)
+	}
+	return n.home.run(n.id, "tmp")
+}
+
+// memoryDir is a place for the temporary files of a run in memory. It is outside of the home, so
+// bury removes it when the supervisor of the run could not.
+func memoryDir(id string) string { return "/dev/shm/offlap-" + id }
+
+// tmpfs does for a run outside a container what an ordinary user can: only the temporary files are
+// in memory.
+func (n *native) tmpfs() {
+	for _, dir := range n.st.Spec.Tmpfs {
+		switch {
+		case filepath.Clean(dir) != "/tmp":
+			n.note("tmpfs: %s needs a container; on the machine itself only /tmp can be in memory, as $TMPDIR", dir)
+		case !n.inMemory:
+			err := os.Mkdir(memoryDir(n.id), 0o700)
+			if n.inMemory = err == nil; err != nil {
+				n.note("tmpfs: $TMPDIR stays on the disk of the server: %v", err)
+			}
+		}
+	}
+}
 
 func (n *native) job(argv []string) job {
 	os.MkdirAll(n.tmp(), 0o700)
@@ -29,6 +55,7 @@ func (n *native) job(argv []string) job {
 
 func (n *native) prepare(ctx context.Context) (int, error) {
 	spec := &n.st.Spec
+	n.tmpfs()
 	for i, name := range spec.Tunnels {
 		n.places[name] = fmt.Sprintf("127.0.0.1:%d", n.tunnels.ports[i])
 	}
@@ -48,8 +75,7 @@ func (n *native) prepare(ctx context.Context) (int, error) {
 	if n.slot.state.Prepared == mark {
 		return 0, nil
 	}
-	n.slot.state.Prepared = ""
-	if err := n.slot.save(); err != nil {
+	if err := n.remake(); err != nil {
 		return 0, err
 	}
 	n.making()
@@ -58,8 +84,7 @@ func (n *native) prepare(ctx context.Context) (int, error) {
 	j.log, j.unit, j.cpus = n.home.run(n.id, "prepare.log"), "offlap-"+n.id+"-prepare.scope", spec.CPUs
 	code, err := n.do(ctx, j)
 	if err == nil && code == 0 {
-		n.slot.state.Prepared = mark
-		err = n.slot.save()
+		err = n.made(mark)
 	}
 	return code, err
 }

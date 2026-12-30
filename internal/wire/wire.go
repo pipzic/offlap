@@ -261,6 +261,7 @@ type Status struct {
 	Finished time.Time `json:"finished,omitzero"`
 
 	Ahead []string `json:"ahead,omitempty"` // runs it waits for
+	Why   string   `json:"why,omitempty"`   // and why
 
 	Memory     int64     `json:"memory,omitempty"`
 	PeakMemory int64     `json:"peak_memory,omitempty"`

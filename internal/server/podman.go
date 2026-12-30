@@ -135,8 +135,7 @@ func (p *podman) prepare(ctx context.Context) (int, error) {
 	if err != nil || p.slot.state.Prepared == mark {
 		return 0, err
 	}
-	p.slot.state.Prepared = ""
-	if err := p.slot.save(); err != nil {
+	if err := p.remake(); err != nil {
 		return 0, err
 	}
 	name := p.name() + "-prepare"
@@ -145,8 +144,7 @@ func (p *podman) prepare(ctx context.Context) (int, error) {
 	j.cpus = spec.CPUs
 	code, err := p.stage(ctx, j)
 	if err == nil && code == 0 {
-		p.slot.state.Prepared = mark
-		err = p.slot.save()
+		err = p.made(mark)
 	}
 	return code, err
 }

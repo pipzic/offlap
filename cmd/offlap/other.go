@@ -178,7 +178,7 @@ func cmdShow(ctx context.Context, args []string) (int, error) {
 	}
 	row("how", how)
 	row("state", strings.TrimPrefix(summary(&st), s.ID+" "))
-	row("waits for", strings.Join(st.Ahead, ", "))
+	row("waits for", waits(&st))
 	code := s.Commit
 	if len(code) > 12 {
 		code = code[:12]

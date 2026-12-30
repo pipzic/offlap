@@ -68,6 +68,9 @@ func Supervise(h Home, id string) error {
 	switch {
 	case errors.As(err, &e):
 		s.st.Outcome, s.st.Message = e.outcome, e.text
+		if e.outcome == wire.OutOfMemory {
+			s.st.Message += "; give it more with --memory or `memory` in offlap.toml"
+		}
 	case err != nil:
 		s.st.Outcome, s.st.Message = wire.Broken, err.Error()
 	default:
@@ -76,7 +79,7 @@ func Supervise(h Home, id string) error {
 	if code >= 0 {
 		s.st.Code = &code
 	}
-	s.st.State, s.st.Finished, s.st.Memory, s.st.Ahead = wire.Done, time.Now(), 0, nil
+	s.st.State, s.st.Finished, s.st.Memory, s.st.Ahead, s.st.Why = wire.Done, time.Now(), 0, nil, ""
 	err = s.save()
 	if s.slot != nil {
 		s.slot.lock.Close()
@@ -204,14 +207,14 @@ func (s *supervisor) wait(ctx context.Context) error {
 	for {
 		var free bool
 		err := s.home.locked(func() error {
-			ahead := turn(s.home.active(), &s.st)
+			ahead, why := turn(s.home.active(), &s.st)
 			free = len(ahead) == 0
 			if free {
 				s.st.State, s.st.Prepared = wire.Preparing, time.Now()
-			} else if slices.Equal(ahead, s.st.Ahead) {
+			} else if slices.Equal(ahead, s.st.Ahead) && why == s.st.Why {
 				return nil
 			}
-			s.st.Ahead = ahead
+			s.st.Ahead, s.st.Why = ahead, why
 			return s.save()
 		})
 		if err != nil || free {
@@ -262,9 +265,10 @@ type slot struct {
 }
 
 type slotState struct {
-	Run      string `json:"run"`
-	Manifest string `json:"manifest"` // empty while the files are being changed
-	Prepared string `json:"prepared"` // what the environment in it was made from
+	Run      string   `json:"run"`
+	Manifest string   `json:"manifest"` // empty while the files are being changed
+	Prepared string   `json:"ready"`    // what the environment in it was made from
+	Made     []string `json:"made"`     // where the environment is: every run of the project leaves it there
 }
 
 func (h Home) take(project string) (*slot, error) {
@@ -294,8 +298,42 @@ func (s *slot) files() string { return filepath.Join(s.dir, "files") }
 func (s *slot) save() error   { return writeJSON(filepath.Join(s.dir, "state.json"), s.state) }
 
 // Directories that make the next run faster and that a project rarely tracks.
-var kept = []string{".venv", "venv", "node_modules", ".tox", ".nox", "target", ".gradle", ".mypy_cache", ".ruff_cache",
-	".pytest_cache", "__pycache__"}
+var kept = append([]string{".venv", "venv", "node_modules", ".tox", ".nox", "target", ".gradle"}, caches...)
+
+// An environment is good without these.
+var caches = []string{".mypy_cache", ".ruff_cache", ".pytest_cache", "__pycache__"}
+
+func stays(spec *wire.Spec) files.Globs { return files.NewGlobs(slices.Concat(spec.Keep, kept)) }
+
+// remake makes the place ready for a new preparation: of what the last one made only the files that
+// `keep` names stay.
+func (s *supervisor) remake() error {
+	s.slot.state.Prepared = ""
+	if err := s.slot.save(); err != nil {
+		return err
+	}
+	keep := stays(&s.st.Spec)
+	for _, p := range s.slot.state.Made {
+		if !keep.Match(p) {
+			if err := s.home.wipe(filepath.Join(s.slot.files(), p)); err != nil {
+				return err
+			}
+		}
+	}
+	s.slot.state.Made = nil
+	return s.slot.save()
+}
+
+// made writes down that the environment is ready and where it is.
+func (s *supervisor) made(mark string) error {
+	m, err := s.home.blobs().Manifest(s.st.Spec.Manifest)
+	if err != nil {
+		return err
+	}
+	made := slices.DeleteFunc(m.Extra(s.slot.files()), files.NewGlobs(append(caches, "/.git/config")).Match)
+	s.slot.state.Prepared, s.slot.state.Made = mark, made
+	return s.slot.save()
+}
 
 // lay puts the files of the run into the slot.
 func (s *slot) lay(h Home, spec *wire.Spec) error {
@@ -308,19 +346,18 @@ func (s *slot) lay(h Home, spec *wire.Spec) error {
 	if s.state.Manifest != "" {
 		was, _ = store.Manifest(s.state.Manifest)
 	}
-	next := slotState{Run: spec.ID, Prepared: s.state.Prepared}
-	keep := files.NewGlobs(append(spec.Keep, kept...))
+	s.state.Run, s.state.Manifest = spec.ID, ""
+	keep := files.Keep{Globs: stays(spec), Paths: s.state.Made}
 	if was == nil {
 		// Nobody knows which of the files there are old ones of the project.
-		keep, next.Prepared = nil, ""
+		keep, s.state.Prepared, s.state.Made = files.Keep{}, "", nil
 	}
 	if spec.Fresh {
 		if err := h.wipe(s.files()); err != nil {
 			return err
 		}
-		was, next.Prepared = nil, ""
+		was, s.state.Prepared, s.state.Made = nil, "", nil
 	}
-	s.state = next
 	if err := s.save(); err != nil {
 		return err
 	}
@@ -329,9 +366,14 @@ func (s *slot) lay(h Home, spec *wire.Spec) error {
 		if e := h.wipe(s.files()); e != nil {
 			return errors.Join(err, e)
 		}
-		s.state.Prepared = ""
-		if err := store.Layout(s.files(), m, nil, nil); err != nil {
+		s.state.Prepared, s.state.Made = "", nil
+		if err := store.Layout(s.files(), m, nil, files.Keep{}); err != nil {
 			return err
+		}
+	}
+	for _, p := range s.state.Made {
+		if _, err := os.Lstat(filepath.Join(s.files(), p)); err != nil {
+			s.state.Prepared = "" // a command removed a part of the environment
 		}
 	}
 	if err := os.MkdirAll(filepath.Join(s.files(), spec.Dir), 0o755); err != nil { // git ignores all in it

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.3 (2026-12-30)
+
+- What `prepare` made stays for the next run that needs it. Another run of the project without the same
+  `keep` removed it, and offlap still took the environment for ready. It is also made again when a
+  command removed a part of it. After the update every environment is made once more.
+- `tmpfs = ["/tmp"]` works on the machine itself: `$TMPDIR` is in memory (Linux) and goes away after
+  every end of the run. What cannot be in memory there is told of; it was passed over in silence.
+- A run that waits says why: its limit of memory and what the limits of the others leave.
+- A run over its memory says how to give it more.
+
 ## 0.1.2 (2026-12-30)
 
 - `offlap run --wait` returns when the time is over. It waited for the end of the run, because the

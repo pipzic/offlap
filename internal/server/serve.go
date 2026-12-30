@@ -228,8 +228,8 @@ func (h Home) start(q wire.StartRequest) (*wire.Status, error) {
 		if !h.have(spec.Manifest) {
 			return wire.Errorf(wire.KindChanged, "the files of the project are not on the server any more")
 		}
-		if ahead := turn(h.active(), &st); q.NoWait && len(ahead) > 0 {
-			return wire.Errorf(wire.KindBusy, "the server is busy with %v", ahead)
+		if ahead, why := turn(h.active(), &st); q.NoWait && len(ahead) > 0 {
+			return wire.Errorf(wire.KindBusy, "the server is busy with %s: %s", strings.Join(ahead, ", "), why)
 		}
 		if err := os.Mkdir(h.run(spec.ID), 0o700); err != nil {
 			return err

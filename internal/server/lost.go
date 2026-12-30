@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pipzic/offlap/internal/files"
 	"github.com/pipzic/offlap/internal/wire"
 )
 
@@ -67,6 +68,7 @@ func (h Home) bury() {
 				os.RemoveAll(filepath.Dir(string(at)))
 			}
 		}
+		files.Remove(memoryDir(st.Spec.ID))
 		os.WriteFile(mark, nil, 0o600)
 	}
 }

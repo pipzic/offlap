@@ -81,6 +81,7 @@ type Result struct {
 	Message    string           `json:"message,omitempty"`
 	Notes      []string         `json:"notes,omitempty"`
 	WaitsFor   []string         `json:"waits_for,omitempty"`
+	WaitsWhy   string           `json:"waits_why,omitempty"`
 	Commit     string           `json:"commit,omitempty"`
 	Changed    bool             `json:"changed,omitempty"` // the code had changes that were not committed
 	Created    time.Time        `json:"created"`
@@ -94,7 +95,7 @@ type Result struct {
 
 func newResult(server string, st *wire.Status) *Result {
 	r := &Result{ID: st.Spec.ID, Server: server, Project: st.Spec.ProjectName, Name: st.Spec.Name, State: st.State,
-		Outcome: st.Outcome, ExitCode: st.Code, Message: st.Message, Notes: st.Notes, WaitsFor: st.Ahead,
+		Outcome: st.Outcome, ExitCode: st.Code, Message: st.Message, Notes: st.Notes, WaitsFor: st.Ahead, WaitsWhy: st.Why,
 		Commit: st.Spec.Commit, Changed: st.Spec.Changed, Created: st.Created, PeakMemory: st.PeakMemory,
 		LogBytes: st.LogSize, Seconds: float64(took(st).Milliseconds()) / 1000}
 	if !st.LastOutput.IsZero() {
@@ -177,7 +178,7 @@ func (v *view) follow(ctx context.Context, l *client.Link, id string) (int, erro
 	}
 	making, ahead, notes := false, "", 0
 	st, err := l.Watch(ctx, id, func(st *wire.Status) error {
-		if now := strings.Join(st.Ahead, ", "); st.State == wire.Queued && now != ahead {
+		if now := waits(st); st.State == wire.Queued && now != ahead {
 			ahead = now
 			say("%s waits for %s", id, now)
 		}
@@ -203,6 +204,14 @@ func (v *view) follow(ctx context.Context, l *client.Link, id string) (int, erro
 		return v.leave(l, id, st), nil
 	}
 	return v.finish(whole, l, st)
+}
+
+// waits says for which runs this one waits and why, nothing when it does not.
+func waits(st *wire.Status) string {
+	if len(st.Ahead) == 0 {
+		return ""
+	}
+	return strings.Join(st.Ahead, ", ") + ": " + st.Why
 }
 
 // leave says how to come back to a run that goes on.

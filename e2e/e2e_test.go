@@ -152,6 +152,7 @@ type result struct {
 	Message  string   `json:"message"`
 	Notes    []string `json:"notes"`
 	WaitsFor []string `json:"waits_for"`
+	WaitsWhy string   `json:"waits_why"`
 	Tail     []string `json:"tail"`
 	Seconds  float64  `json:"seconds"`
 	Results  []struct{ Path, SHA256, Left string }
@@ -371,9 +372,11 @@ func TestQueue(t *testing.T) {
 	second := strings.TrimSpace(b.ok(append(all, "--", "echo", "after")...).out)
 	b.until("the second run waits", func() bool {
 		r := b.json(0, "show", second, "--json")
-		return r.State == "queued" && len(r.WaitsFor) == 1 && r.WaitsFor[0] == first
+		return r.State == "queued" && len(r.WaitsFor) == 1 && r.WaitsFor[0] == first && strings.Contains(r.WaitsWhy, "its limit is")
 	})
-	b.want(124, append([]string{"run", "--no-wait"}, append(all[2:], "--", "true")...)...)
+	if a := b.want(124, append([]string{"run", "--no-wait"}, append(all[2:], "--", "true")...)...); !strings.Contains(a.err, first+", "+second+": its limit is") {
+		t.Errorf("busy: %s", a.err)
+	}
 	if a := b.ok("wait", second); a.out != "after\n" {
 		t.Errorf("second: %q", a.out)
 	}
@@ -582,6 +585,80 @@ prepare = "echo broken >&2; exit 9"
 	if a := b.want(119, "run", "test"); !strings.Contains(a.err, "line 3") {
 		t.Errorf("no line in %q", a.err)
 	}
+}
+
+// What a preparation made is there for the next run that needs it, whatever other runs name in keep.
+func TestPreparedStays(t *testing.T) {
+	b := newBox(t)
+	b.write("src/x", "x")
+	b.write("offlap.toml", `
+[tasks.a]
+prepare = "mkdir tool src/gen __pycache__; echo made > tool/bin; echo made > src/gen/f; date >> .venv-times"
+keep = [".venv-times"]
+run = "cat tool/bin src/gen/f; wc -l < .venv-times"
+[tasks.break]
+run = "rm -r tool"
+`)
+	want := func(times string) {
+		t.Helper()
+		if a := b.ok("run", "a"); strings.Join(strings.Fields(a.out), " ") != "made made "+times {
+			t.Errorf("%q, want it made %s times", a.out, times)
+		}
+	}
+	want("1")
+	want("1")
+	b.ok("run", "--", "sh", "-c", "touch junk src/junk; rm -r __pycache__")
+	if a := b.ok("run", "--", "ls", "-A", ".", "src"); strings.Contains(a.out, "junk") {
+		t.Errorf("more than the environment stays: %q", a.out)
+	}
+	want("1")
+	b.ok("run", "break")
+	want("2")
+	b.write("requirements.txt", "new")
+	want("3")
+}
+
+// Outside a container the temporary files can be in memory, and they never stay there.
+func TestTemporaryInMemory(t *testing.T) {
+	b := newBox(t)
+	flags := []string{"run", "--memory", "100M", "--tmpfs", "/tmp", "--tmpfs", "/data", "--"}
+	a := b.ok(append(flags, "sh", "-c", `echo x > "$TMPDIR/f"; echo "$TMPDIR"; df "$TMPDIR" | tail -1`)...)
+	if !strings.Contains(a.err, "/data needs a container") {
+		t.Errorf("no word about /data: %s", a.err)
+	}
+	if b.real {
+		return
+	}
+	if runtime.GOOS != "linux" {
+		if !strings.Contains(a.err, "/dev/shm") {
+			t.Errorf("no word about the disk: %s", a.err)
+		}
+		return
+	}
+	dir, rest, _ := strings.Cut(a.out, "\n")
+	gone := func(how, dir string) {
+		t.Helper()
+		if _, err := os.Stat(dir); err == nil || !strings.HasPrefix(dir, "/dev/shm/offlap-") {
+			t.Errorf("%s: %q is left in memory", how, dir)
+		}
+	}
+	if !strings.HasPrefix(rest, "tmpfs") {
+		t.Errorf("not in memory: %q", a.out)
+	}
+	gone("a normal end", dir)
+	if strings.Contains(b.ok("server", "list", "--json").out, `"limits": "system"`) {
+		r := b.json(123, "run", "--json", "--memory", "100M", "--tmpfs", "/tmp", "--", "sh", "-c", `head -c 300000000 /dev/zero > "$TMPDIR/f"; sleep 5`)
+		if r.Outcome != "memory" || !strings.Contains(r.Message, "--memory") {
+			t.Errorf("the files do not count: %+v", r)
+		}
+		gone("too much memory", "/dev/shm/offlap-"+r.ID)
+	}
+	id := strings.TrimSpace(b.ok("run", "-d", "--memory", "100M", "--tmpfs", "/tmp", "--", "sh", "-c", "echo up; sleep 60").out)
+	b.until("the run works", func() bool { return strings.Contains(b.ok("logs", id).out, "up") })
+	exec.Command("pkill", "-KILL", "-f", "supervise "+id).Run()
+	b.json(123, "wait", id, "--json")
+	b.ok("run", "--", "true")
+	gone("a supervisor that was killed", "/dev/shm/offlap-"+id)
 }
 
 func TestBadConnection(t *testing.T) {

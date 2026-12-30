@@ -38,7 +38,7 @@ func size(n int64) string {
 
 // turn tells which runs the given one has to wait for: all that came earlier and still wait, or
 // the working ones when their memory leaves no place. Call it with the queue locked.
-func turn(active []wire.Status, me *wire.Status) (ahead []string) {
+func turn(active []wire.Status, me *wire.Status) (ahead []string, why string) {
 	used := int64(0)
 	var working []string
 	for _, st := range active {
@@ -51,10 +51,18 @@ func turn(active []wire.Status, me *wire.Status) (ahead []string) {
 			ahead = append(ahead, st.Spec.ID)
 		}
 	}
-	if used+me.Spec.Need() > room() {
-		ahead = append(working, ahead...)
+	if len(ahead) > 0 {
+		why = "runs start in the order they came"
 	}
-	return ahead
+	if need, left := me.Spec.Need(), room()-used; need > left {
+		ahead = append(working, ahead...)
+		what := "its limit is"
+		if len(me.Spec.Services) > 0 {
+			what = "its limit with those of its services is"
+		}
+		why = fmt.Sprintf("%s %s of memory, the limits of the others leave %s", what, size(need), size(max(left, 0)))
+	}
+	return ahead, why
 }
 
 func (h Home) locked(f func() error) error {

@@ -46,30 +46,74 @@ func (m Manifest) Check() error {
 	return nil
 }
 
-// Layout brings dir to the state of the manifest: writes what is missing or different, removes the
-// rest, leaves alone what keep covers. was is the manifest laid out there before, nil if unknown.
-func (s Store) Layout(dir string, m, was Manifest, keep Globs) error {
-	if err := m.Check(); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	want := make(map[string]wire.File, len(m))
-	dirs := map[string]bool{".": true}
+// Keep is what stays in a directory though the manifest does not have it: what the patterns match
+// and the paths with everything in them.
+type Keep struct {
+	Globs Globs
+	Paths []string
+}
+
+// index lists the paths of the manifest and the directories they are in.
+func (m Manifest) index() (want map[string]wire.File, dirs map[string]bool) {
+	want, dirs = make(map[string]wire.File, len(m)), map[string]bool{".": true}
 	for _, f := range m {
 		want[f.Path] = f
 		for d := path.Dir(f.Path); !dirs[d]; d = path.Dir(d) {
 			dirs[d] = true
 		}
 	}
+	return want, dirs
+}
+
+// Extra lists what dir has beside the files of the manifest: the topmost paths, not what is in them.
+func (m Manifest) Extra(dir string) (extra []string) {
+	want, dirs := m.index()
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		rel, _ := filepath.Rel(dir, p)
+		if _, ok := want[rel]; ok || err != nil || d.IsDir() && dirs[rel] {
+			return nil
+		}
+		extra = append(extra, rel)
+		if d.IsDir() {
+			return fs.SkipDir
+		}
+		return nil
+	})
+	return extra
+}
+
+// Layout brings dir to the state of the manifest: writes what is missing or different, removes the
+// rest, leaves alone what keep covers. was is the manifest laid out there before, nil if unknown.
+func (s Store) Layout(dir string, m, was Manifest, keep Keep) error {
+	if err := m.Check(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	want, dirs := m.index()
 	before := make(map[string]string, len(was))
-	old := map[string]bool{} // kept directories where files of the project were
+	look := map[string]bool{} // directories to look into though the project does not have them
+	given := map[string]bool{}
+	stays := func(p string) bool {
+		for d := p; d != "."; d = path.Dir(d) {
+			if given[d] {
+				return true
+			}
+		}
+		return keep.Globs.Match(p)
+	}
+	for _, p := range keep.Paths {
+		given[p] = true
+		for d := path.Dir(p); d != "." && !look[d]; d = path.Dir(d) {
+			look[d] = true
+		}
+	}
 	for _, f := range was {
 		before[f.Path] = f.Hash
-		if keep.Match(f.Path) {
-			for d := path.Dir(f.Path); d != "." && !old[d]; d = path.Dir(d) {
-				old[d] = keep.Match(d)
+		if stays(f.Path) { // files of the project were in a directory that is kept
+			for d := path.Dir(f.Path); d != "." && !look[d]; d = path.Dir(d) {
+				look[d] = stays(d)
 			}
 		}
 	}
@@ -90,9 +134,9 @@ func (s Store) Layout(dir string, m, was Manifest, keep Globs) error {
 			return nil
 		case d.IsDir() && dirs[rel]:
 			return nil
-		case !wanted && d.IsDir() && old[rel]:
-			return nil // files of the project were in it, look at each
-		case !wanted && !ours && keep.Match(rel):
+		case !wanted && d.IsDir() && look[rel]:
+			return nil
+		case !wanted && !ours && stays(rel):
 			if d.IsDir() {
 				return fs.SkipDir
 			}

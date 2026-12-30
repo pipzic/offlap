@@ -38,8 +38,9 @@ func TestTurn(t *testing.T) {
 		{"later ones do not matter", []wire.Status{run("c", wire.Queued, 0.9, -1)}, 0.5, ""},
 	} {
 		me := run("me", wire.Queued, c.share, 0)
-		if got := strings.Join(turn(append(c.active, me), &me), " "); got != c.want {
-			t.Errorf("%s: waits for %q, want %q", c.name, got, c.want)
+		ahead, why := turn(append(c.active, me), &me)
+		if got := strings.Join(ahead, " "); got != c.want || (why == "") != (got == "") {
+			t.Errorf("%s: waits for %q (%s), want %q", c.name, got, why, c.want)
 		}
 	}
 }
