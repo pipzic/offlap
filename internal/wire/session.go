@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sync/atomic"
 	"time"
 
@@ -219,4 +220,31 @@ func (s *Stream) Answer(v any, err error) error {
 		return err
 	}
 	return s.Send(Reply{Result: raw})
+}
+
+// Join copies both ways between the stream and a connection until both sides are done.
+func (s *Stream) Join(c net.Conn) {
+	done := make(chan struct{})
+	go func() {
+		io.Copy(c, s)
+		if h, ok := c.(interface{ CloseWrite() error }); ok {
+			h.CloseWrite()
+		}
+		close(done)
+	}()
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := c.Read(buf)
+		if n > 0 {
+			if _, e := s.Write(buf[:n]); e != nil || s.Flush() != nil {
+				break
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	s.Close()
+	<-done
+	c.Close()
 }

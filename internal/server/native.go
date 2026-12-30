@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -9,7 +10,10 @@ import (
 )
 
 // native runs the command on the machine itself, with the tools the user has there.
-type native struct{ *supervisor }
+type native struct {
+	*supervisor
+	beside *podman // holds the services
+}
 
 func (n *native) tmp() string { return n.home.run(n.id, "tmp") }
 
@@ -25,6 +29,15 @@ func (n *native) job(argv []string) job {
 
 func (n *native) prepare(ctx context.Context) (int, error) {
 	spec := &n.st.Spec
+	for i, name := range spec.Tunnels {
+		n.places[name] = fmt.Sprintf("127.0.0.1:%d", n.tunnels.ports[i])
+	}
+	if len(spec.Services) > 0 {
+		n.beside = &podman{supervisor: n.supervisor}
+		if err := n.beside.start(ctx, false); err != nil {
+			return 0, err
+		}
+	}
 	if spec.Prepare == "" {
 		return 0, nil
 	}
@@ -61,4 +74,9 @@ func (n *native) command(argv []string) job {
 
 func (n *native) files() (string, error) { return n.slot.files(), nil }
 func (n *native) outOfMemory() bool      { return false }
-func (n *native) close()                 { files.Remove(n.tmp()) }
+func (n *native) close() {
+	if n.beside != nil {
+		n.beside.stop()
+	}
+	files.Remove(n.tmp())
+}

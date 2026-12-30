@@ -38,17 +38,28 @@ var local = files.NewGlobs([]string{
 type Listing struct {
 	Files   files.Manifest
 	Secrets []string // tracked by git, but not sent
+
+	root string
+	from map[string]string // files that are not under the root
+}
+
+// Source tells where on the laptop a file is.
+func (l *Listing) Source(path string) string {
+	if p, ok := l.from[path]; ok {
+		return p
+	}
+	return filepath.Join(l.root, path)
 }
 
 // List finds the files of the project that go to the server: what git would commit now, tracked or
 // not, without secrets.
-func List(root string, include, exclude []string) (*Listing, error) {
+func List(root string, include, exclude []string, history bool) (*Listing, error) {
 	tracked, others, err := gitFiles(root)
 	if err != nil {
 		return nil, err
 	}
 	in, out := files.NewGlobs(include), files.NewGlobs(exclude)
-	l := &Listing{}
+	l := &Listing{root: root, from: map[string]string{}}
 	seen := map[string]bool{}
 	var paths []string
 	add := func(p string) {
@@ -80,7 +91,9 @@ func List(root string, include, exclude []string) (*Listing, error) {
 	for _, p := range named {
 		add(p)
 	}
-	l.Files, err = hashAll(root, paths)
+	if l.Files, err = hashAll(root, paths); err == nil && history {
+		err = l.addGit(root)
+	}
 	return l, err
 }
 

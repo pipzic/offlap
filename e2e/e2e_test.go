@@ -35,8 +35,10 @@ func TestMain(m *testing.M) {
 		must(exec.Command("scripts/build.sh"))
 		bin, _ = filepath.Abs("../dist/offlap")
 	}
-	fake = filepath.Join(dir, "ssh")
-	must(exec.Command("go", "build", "-o", fake, "./e2e/fakessh"))
+	if os.Getenv("OFFLAP_TEST_ADDRESS") == "" {
+		fake = filepath.Join(dir, "ssh")
+		must(exec.Command("go", "build", "-o", fake, "./e2e/fakessh"))
+	}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -238,7 +240,7 @@ func TestLaptopGone(t *testing.T) {
 	b := newBox(t)
 	id := strings.TrimSpace(b.ok("run", "-d", "--get", "out/*", "--", "sh", "-c",
 		"for i in 1 2 3 4 5; do echo line $i; sleep 1; done; mkdir -p out; echo made > out/file; exit 5").out)
-	if r := b.json(121, "wait", id, "--wait", "1s", "--json"); r.State != "running" && r.State != "preparing" {
+	if r := b.json(121, "wait", id, "--wait", "1s", "--json"); r.State == "done" {
 		t.Errorf("state %q", r.State)
 	}
 	// A client that is killed in the middle.

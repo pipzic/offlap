@@ -2,6 +2,7 @@ package server
 
 import (
 	"os"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -16,19 +17,39 @@ type proc struct {
 // tree is a process with all it started. A process that left its parent stays in the tree when it
 // was seen there before.
 type tree struct {
-	root int
-	skip int // a child of the supervisor that is not part of the run
-	seen map[int]string
+	root  int
+	apart *apart // nil: everything it loses comes back to its root
+	seen  map[int]string
 }
 
-func newTree(root, skip int) *tree { return &tree{root, skip, map[int]string{}} }
+// apart are children of the supervisor that do not belong to the command: services and the
+// process that keeps a Mac awake.
+type apart struct {
+	sync.Mutex
+	pids map[int]bool
+}
+
+func (a *apart) add(pid int) {
+	a.Lock()
+	defer a.Unlock()
+	if a.pids == nil {
+		a.pids = map[int]bool{}
+	}
+	a.pids[pid] = true
+}
+
+func (a *apart) has(pid int) bool {
+	a.Lock()
+	defer a.Unlock()
+	return a.pids[pid]
+}
 
 func (t *tree) list() (found []proc, memory int64) {
 	all := processes()
 	in := map[int]bool{t.root: true}
 	self := os.Getpid()
 	for _, p := range all {
-		orphan := p.ppid == self && p.pid != t.skip && adopts
+		orphan := adopts && t.apart != nil && p.ppid == self && !t.apart.has(p.pid)
 		if start, ok := t.seen[p.pid]; ok && start == p.start || orphan || p.pgid == t.root {
 			in[p.pid] = true
 		}

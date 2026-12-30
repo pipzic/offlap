@@ -21,7 +21,7 @@ type Sent struct {
 
 // Send brings the project to the server: only the files that are not there. The hash names the
 // list of files.
-func (l *Link) Send(ctx context.Context, root string, list files.Manifest) (hash string, sent Sent, err error) {
+func (l *Link) Send(ctx context.Context, list files.Manifest, source func(path string) string) (hash string, sent Sent, err error) {
 	data, hash := list.Encode()
 	where := map[string]wire.File{}
 	for _, f := range list {
@@ -51,7 +51,7 @@ func (l *Link) Send(ctx context.Context, root string, list files.Manifest) (hash
 				counted[w.Hash] = true
 				sent.Files++
 			}
-			n, err := sendFile(st, filepath.Join(root, f.Path), f, w.Offset)
+			n, err := sendFile(st, source(f.Path), f, w.Offset)
 			sent.Bytes += n
 			if err != nil {
 				return err

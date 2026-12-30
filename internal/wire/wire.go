@@ -29,7 +29,8 @@ const (
 	Stop    = "stop"    // RunRequest -> Status
 	Get     = "get"     // GetRequest -> bytes
 	Clean   = "clean"   // CleanRequest -> CleanReply
-	Doctor  = "doctor"  // what a run may need and how to mend it
+	Doctor  = "doctor"  // Empty -> []Check
+	Tunnel  = "tunnel"  // RunRequest -> bool, then a byte with the number of the tunnel, then plain bytes
 )
 
 type Empty struct{}
@@ -171,10 +172,45 @@ type Spec struct {
 	Get           []string `json:"get,omitempty"`            // results to bring back
 	Fresh         bool     `json:"fresh,omitempty"`          // nothing from earlier runs
 
+	Git      bool      `json:"git,omitempty"`     // the history is among the files
+	Tunnels  []string  `json:"tunnels,omitempty"` // names of addresses that only the laptop knows
+	Services []Service `json:"services,omitempty"`
+	Data     []Data    `json:"data,omitempty"`
+
 	Memory  int64   `json:"memory,omitempty"` // bytes
 	CPUs    float64 `json:"cpus,omitempty"`
 	Time    int64   `json:"time,omitempty"`    // seconds
 	Silence int64   `json:"silence,omitempty"` // seconds without output
+}
+
+// Service is a program the tests talk to, like a database. It lives as long as the run. The command
+// finds its address in the variable with its name.
+type Service struct {
+	Name    string            `json:"name"`
+	Image   string            `json:"image"`
+	Port    int               `json:"port"`
+	Env     map[string]string `json:"env,omitempty"`
+	Command []string          `json:"command,omitempty"`
+	Ready   string            `json:"ready,omitempty"` // shell command inside it that passes when it is ready
+	Tmpfs   []string          `json:"tmpfs,omitempty"` // directories in memory
+	Memory  int64             `json:"memory"`
+}
+
+// Data is a directory or a file from outside the project. The command finds its place in the
+// variable with its name.
+type Data struct {
+	Name     string `json:"name"`
+	Manifest string `json:"manifest"`
+	File     string `json:"file,omitempty"` // when it is one file
+}
+
+// Need is the memory of the run with its services.
+func (s *Spec) Need() int64 {
+	sum := s.Memory
+	for _, sv := range s.Services {
+		sum += sv.Memory
+	}
+	return sum
 }
 
 // InPodman tells how the run is executed.

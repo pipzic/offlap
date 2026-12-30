@@ -85,7 +85,7 @@ func (h Home) answer(st *wire.Stream) {
 			return
 		}
 		st.Answer(h.start(q))
-	case wire.Show, wire.Stop, wire.Watch:
+	case wire.Show, wire.Stop, wire.Watch, wire.Tunnel:
 		var q wire.RunRequest
 		if err := json.Unmarshal(r.Params, &q); err != nil {
 			bad(err)
@@ -96,6 +96,8 @@ func (h Home) answer(st *wire.Stream) {
 			st.Answer(h.load(q.ID))
 		case wire.Stop:
 			st.Answer(h.stop(q.ID))
+		case wire.Tunnel:
+			h.tunnel(st, q.ID)
 		default:
 			h.watch(st, q.ID)
 		}
@@ -184,7 +186,7 @@ func (h Home) start(q wire.StartRequest) (*wire.Status, error) {
 	if err := fit(&spec); err != nil {
 		return nil, err
 	}
-	if spec.InPodman() {
+	if spec.InPodman() || len(spec.Services) > 0 {
 		login()
 		if _, err := exec.LookPath("podman"); err != nil {
 			return nil, wire.Errorf(wire.KindBad, "Podman is not installed on this server; see: offlap setup")
@@ -192,6 +194,11 @@ func (h Home) start(q wire.StartRequest) (*wire.Status, error) {
 	}
 	if !h.have(spec.Manifest) {
 		return nil, wire.Errorf(wire.KindBad, "the files of the project are not on the server")
+	}
+	for _, d := range spec.Data {
+		if !h.have(d.Manifest) {
+			return nil, wire.Errorf(wire.KindBad, "the files of %s are not on the server", d.Name)
+		}
 	}
 	st := wire.Status{Spec: spec, State: wire.Queued, Created: time.Now()}
 	err := h.locked(func() error {

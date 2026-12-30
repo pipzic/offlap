@@ -157,6 +157,8 @@ type Record struct {
 	Root    string    `json:"root"`
 	Name    string    `json:"name"`
 	Created time.Time `json:"created"`
+	// Where the tunnels of the run lead. The server is not asked: it must not choose what to open here.
+	Tunnels map[string]string `json:"tunnels,omitempty"`
 }
 
 func recordsPath() string { return filepath.Join(stateDir(), "runs.jsonl") }

@@ -43,6 +43,7 @@ type job struct {
 	silence time.Duration
 	kill    func(grace time.Duration) // stops what is not a child, like a container
 	report  func(memory int64)        // called about twice a second
+	beside  bool                      // a service, not a part of the command
 }
 
 // launch is what the helper needs to become the command. The arguments go through a file because
@@ -50,6 +51,7 @@ type job struct {
 type launch struct {
 	Argv []string `json:"argv"`
 	Dir  string   `json:"dir"`
+	Stay bool     `json:"stay,omitempty"` // the helper stays above the command and takes in what it loses
 }
 
 // Exec turns the helper into the command from the file.
@@ -74,6 +76,13 @@ func Exec(path string) {
 		}
 		fail(127, "%s: no such command on this server", l.Argv[0])
 	}
+	if l.Stay {
+		adopt()
+		c := exec.Command(bin, l.Argv[1:]...)
+		c.Stdout, c.Stderr = os.Stdout, os.Stderr
+		c.Run()
+		os.Exit(max(c.ProcessState.ExitCode(), 0))
+	}
 	err = syscall.Exec(bin, l.Argv, os.Environ())
 	if errors.Is(err, syscall.ENOEXEC) { // a script without its first line
 		err = syscall.Exec("/bin/sh", append([]string{"sh", bin}, l.Argv[1:]...), os.Environ())
@@ -88,8 +97,8 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 	if err != nil {
 		return 0, err
 	}
-	file := s.home.run(s.id, "launch.json")
-	if err := writeJSON(file, launch{j.argv, j.dir}); err != nil {
+	file := s.home.run(s.id, "launch-"+strings.TrimSuffix(j.unit, ".scope")+".json")
+	if err := writeJSON(file, launch{j.argv, j.dir, j.beside}); err != nil {
 		return 0, err
 	}
 	log, err := os.OpenFile(j.log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
@@ -112,7 +121,11 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 	}
 	began, done := time.Now(), make(chan error, 1)
 	go func() { done <- c.Wait() }()
-	t := newTree(c.Process.Pid, s.awake)
+	t := &tree{root: c.Process.Pid, apart: &s.apart, seen: map[int]string{}}
+	if j.beside {
+		s.apart.add(c.Process.Pid)
+		t.apart = nil
+	}
 
 	over := s.watch(ctx, j, c.Process.Pid, sc, t, began, done)
 	if over != nil {

@@ -249,3 +249,36 @@ func Size(dir string) (sum int64) {
 	})
 	return sum
 }
+
+// Link makes a tree of the files of the manifest without copying them: they are the files of the
+// store under other names, so nobody may write to them.
+func (s Store) Link(dir string, m Manifest) error {
+	if err := m.Check(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, f := range m {
+		p := filepath.Join(dir, f.Path)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			return err
+		}
+		if f.Link != "" {
+			if err := os.Symlink(f.Link, p); err != nil {
+				return err
+			}
+			continue
+		}
+		if !valid(f.Hash) {
+			return fmt.Errorf("bad hash of %q", f.Path)
+		}
+		if err := os.Chmod(s.path(f.Hash), 0o444|fs.FileMode(f.Mode)&0o111); err != nil {
+			return err
+		}
+		if err := os.Link(s.path(f.Hash), p); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -17,6 +17,7 @@ Commands
   logs     output of a run: the last lines, a search, all of it
   get      bring back the files a run made
   stop     stop a run with all its processes
+  allow    agree to what the project file wants from this laptop
   files    which files would be sent
   server   machines to run on and what they can do
   doctor   check what a server has and what is missing
@@ -53,6 +54,11 @@ What it gets
   --env NAME=VALUE     variable; --env NAME takes the value from the laptop
   --secret NAME        variable from the laptop whose value is never shown or stored
   --prepare COMMAND    make the environment first; repeated only when its files change
+  --tunnel NAME=ADDR   a way to an address the laptop can reach, like localhost:5432; the command
+                       finds the place to connect to in the variable NAME
+  --data NAME=PATH     a file or directory of the laptop outside the project, sent once; its place
+                       there is in the variable NAME
+  --git                send the history too, for programs that look into git
   --include PATTERN    send files that git ignores or that look like secrets
   --exclude PATTERN    do not send these files
   --keep PATTERN       leave these files on the server for the next run
@@ -110,6 +116,12 @@ itself stay as they are unless --overwrite is given.
 offlap stop [RUN]
 
 Stops the run with all its processes. Its output stays.
+`,
+	"allow": `
+offlap allow
+
+A project file can ask for variables, files and addresses of this laptop. offlap uses them only
+after you agreed, once; it asks again when the file asks for more.
 `,
 	"files": `
 offlap files [--include PATTERN] [--exclude PATTERN] [--json]

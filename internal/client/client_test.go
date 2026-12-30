@@ -60,7 +60,7 @@ func TestList(t *testing.T) {
 	os.Remove(filepath.Join(root, "gone.txt"))
 	check := func(include, exclude []string, want, secrets string) {
 		t.Helper()
-		l, err := List(root, include, exclude)
+		l, err := List(root, include, exclude, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -75,15 +75,15 @@ func TestList(t *testing.T) {
 	check(nil, nil, "-dash|.env.example|.gitignore|a.go|new.txt|sp ace|тест.txt", ".env|deep/x.pem")
 	check([]string{"ignored", ".env"}, []string{"*.txt", "-dash"}, ".env|.env.example|.gitignore|a.go|ignored/big.bin|sp ace", "deep/x.pem")
 	check([]string{"*.bin"}, []string{"*.txt", "-dash"}, ".env.example|.gitignore|a.go|ignored/big.bin|sp ace", ".env|deep/x.pem")
-	if _, err := List(root, []string{"../x"}, nil); err == nil {
+	if _, err := List(root, []string{"../x"}, nil, false); err == nil {
 		t.Error("a file outside the project was taken")
 	}
 	// A second look takes the hashes from the cache and still sees a change.
 	os.WriteFile(filepath.Join(root, "a.go"), []byte("b.go"), 0o644)
 	os.Chtimes(filepath.Join(root, "a.go"), time.Now(), time.Now().Add(time.Second))
-	before, _ := List(root, nil, nil)
+	before, _ := List(root, nil, nil, false)
 	os.WriteFile(filepath.Join(root, "a.go"), []byte("c.go"), 0o644)
-	after, _ := List(root, nil, nil)
+	after, _ := List(root, nil, nil, false)
 	if before.Files[3].Hash == after.Files[3].Hash {
 		t.Error("a change of the same size was missed")
 	}

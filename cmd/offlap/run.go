@@ -19,7 +19,7 @@ var viewFlags = []string{"wait=", "s,short", "full", "tail=", "json", "to=", "ov
 
 var runFlags = parseFlags(append(viewFlags, "on=", "image=", "containerfile=", "native", "platform=", "user=", "dir=",
 	"env=", "secret=", "prepare=", "include=", "exclude=", "keep=", "cache=", "fresh", "get=", "memory=", "cpus=",
-	"time=", "silence=", "d,detach", "no-wait", "script=")...)
+	"time=", "silence=", "d,detach", "no-wait", "script=", "tunnel=", "data=", "git")...)
 
 // parseRun splits the arguments of `run`: flags of offlap, then a task or a command.
 func parseRun(args []string, isTask func(string) bool) (o options, task string, rest []string, err error) {
@@ -88,6 +88,9 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := agree(p); err != nil {
+		return 0, err
+	}
 	server, err := pick(o.last("on"))
 	if err != nil {
 		return 0, err
@@ -100,9 +103,16 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 		l.Do(ctx, func(*wire.Session) error { return nil })
 		close(early)
 	}()
+	for name, path := range set.Data {
+		d, err := sendData(ctx, l, name, path)
+		if err != nil {
+			return 0, err
+		}
+		spec.Data = append(spec.Data, d)
+	}
 	var sent client.Sent
 	for try := 0; ; try++ {
-		list, err := client.List(p.Root, set.Include, set.Exclude)
+		list, err := client.List(p.Root, set.Include, set.Exclude, set.Git)
 		if err != nil {
 			return 0, plain(err)
 		}
@@ -114,7 +124,7 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 		}
 		spec.Commit, spec.Branch, spec.Changed = p.Version()
 		<-early
-		spec.Manifest, sent, err = l.Send(ctx, p.Root, list.Files)
+		spec.Manifest, sent, err = l.Send(ctx, list.Files, list.Source)
 		if err == nil {
 			break
 		}
@@ -126,8 +136,11 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 	if err := l.Call(ctx, wire.Start, wire.StartRequest{Spec: spec, Secrets: secrets, NoWait: o.on("no-wait")}, &st); err != nil {
 		return 0, err
 	}
-	client.Remember(client.Record{ID: spec.ID, Server: server.Name, Address: server.Address, Root: p.Root, Name: spec.Name, Created: time.Now()})
+	client.Remember(client.Record{ID: spec.ID, Server: server.Name, Address: server.Address, Root: p.Root, Name: spec.Name, Created: time.Now(), Tunnels: set.Tunnels})
 	if o.on("detach") {
+		if len(set.Tunnels) > 0 {
+			say("the run needs this laptop (%s): keep `offlap wait %s` going", strings.Join(spec.Tunnels, ", "), spec.ID)
+		}
 		if v.json {
 			return 0, printJSON(newResult(server.Name, &st))
 		}
@@ -141,7 +154,81 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 	}
 	say("run %s on %s: %s%s", spec.ID, server.Name, spec.Name, extra)
 	v.project = p
+	v.tunnels = set.Tunnels
 	return v.follow(ctx, l, spec.ID)
+}
+
+// agree makes sure a person knows what the project file wants from the laptop.
+func agree(p *client.Project) error {
+	if p.Allowed() {
+		return nil
+	}
+	say("%s of this project wants to:", client.ProjectFile)
+	for _, w := range p.Wishes() {
+		fmt.Fprintln(os.Stderr, "  "+w)
+	}
+	if !client.Interactive() {
+		return plain(errors.New("nothing was started; to agree, once: offlap allow"))
+	}
+	if !confirm("agree?") {
+		return plain(errors.New("nothing was started"))
+	}
+	return p.Allow()
+}
+
+func cmdAllow(_ context.Context, args []string) (int, error) {
+	if len(args) > 0 {
+		return 0, usagef("allow takes no arguments")
+	}
+	p, err := here()
+	if err != nil {
+		return 0, err
+	}
+	if len(p.Wishes()) == 0 {
+		say("the project file asks nothing from this laptop")
+		return 0, nil
+	}
+	say("agreed; the project in %s may:", p.Root)
+	for _, w := range p.Wishes() {
+		fmt.Fprintln(os.Stderr, "  "+w)
+	}
+	return 0, p.Allow()
+}
+
+// sendData brings a directory from outside the project to the server. It stays there for later runs.
+func sendData(ctx context.Context, l *client.Link, name, path string) (wire.Data, error) {
+	for try := 0; ; try++ {
+		root, file, list, err := client.ListData(path)
+		if err != nil {
+			return wire.Data{}, plain(fmt.Errorf("data %s: %w", name, err))
+		}
+		if len(list) == 0 {
+			return wire.Data{}, plain(fmt.Errorf("data %s: there are no files in %s", name, path))
+		}
+		hash, sent, err := l.Send(ctx, list, func(p string) string { return filepath.Join(root, p) })
+		if err == nil {
+			if sent.Files > 0 {
+				say("%s: sent %s, %s", name, count(sent.Files, "file"), size(sent.Bytes))
+			}
+			return wire.Data{Name: name, Manifest: hash, File: file}, nil
+		}
+		if !errors.Is(err, client.ErrChanging) || try == 3 {
+			return wire.Data{}, err
+		}
+	}
+}
+
+// pairs reads flags like NAME=VALUE.
+func pairs(o options, flag string) (map[string]string, error) {
+	m := map[string]string{}
+	for _, kv := range o[flag] {
+		name, value, ok := strings.Cut(kv, "=")
+		if !ok || value == "" {
+			return nil, fmt.Errorf("--%s %s: write NAME=VALUE", flag, kv)
+		}
+		m[name] = value
+	}
+	return m, nil
 }
 
 // describe puts together the project file and the flags.
@@ -171,6 +258,13 @@ func describe(p *client.Project, o options, task string, rest []string) (set cli
 		}
 		over.Env[name] = value
 	}
+	over.Git = o.on("git")
+	if over.Tunnels, err = pairs(o, "tunnel"); err != nil {
+		return fail(err)
+	}
+	if over.Data, err = pairs(o, "data"); err != nil {
+		return fail(err)
+	}
 	set = set.With(over)
 	set.Secrets = append(set.Secrets, o["secret"]...)
 	set.Include = append(set.Include, o["include"]...)
@@ -184,6 +278,11 @@ func describe(p *client.Project, o options, task string, rest []string) (set cli
 	if spec, err = set.Spec(); err != nil {
 		return fail(err)
 	}
+	if spec.Services, err = p.Beside(set); err != nil {
+		return fail(err)
+	}
+	spec.Tunnels, _ = set.Targets()
+	spec.Git = set.Git
 	if set.Dir != "" {
 		if st, err := os.Stat(filepath.Join(p.Root, set.Dir)); err != nil || !st.IsDir() {
 			return fail(fmt.Errorf("there is no directory %q in the project", set.Dir))
@@ -258,6 +357,7 @@ func cmdWait(ctx context.Context, args []string) (int, error) {
 	defer l.Close()
 	if r := client.Known(id); r != nil {
 		v.project, _ = client.FindProject(r.Root)
+		v.tunnels = r.Tunnels
 	}
 	return v.follow(ctx, l, id)
 }

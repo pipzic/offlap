@@ -26,6 +26,7 @@ type view struct {
 	to          string
 	overwrite   bool
 	project     *client.Project
+	tunnels     map[string]string
 }
 
 // agent tells that an AI agent called: it needs the end of the output, not all of it.
@@ -136,6 +137,13 @@ func (v *view) follow(ctx context.Context, l *client.Link, id string) (int, erro
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, v.wait)
 		defer cancel()
+	}
+	if len(v.tunnels) > 0 {
+		_, targets := client.Settings{Tunnels: v.tunnels}.Targets()
+		say("the run reaches %s through this laptop: keep it on until the end", strings.Join(targets, ", "))
+		inner, done := context.WithCancel(ctx)
+		defer done()
+		l.Tunnels(inner, id, targets)
 	}
 	printed := make(chan error, 1)
 	if v.short {
@@ -296,7 +304,7 @@ func (v *view) target() string {
 func (v *view) fetch(ctx context.Context, l *client.Link, st *wire.Status) ([]client.Fetched, error) {
 	source := func(string) bool { return false }
 	if v.to == "" && v.project != nil {
-		if list, err := client.List(v.project.Root, v.project.Include, v.project.Exclude); err == nil {
+		if list, err := client.List(v.project.Root, v.project.Include, v.project.Exclude, false); err == nil {
 			source = func(path string) bool {
 				_, ok := slices.BinarySearchFunc(list.Files, path, func(f wire.File, p string) int { return strings.Compare(f.Path, p) })
 				return ok

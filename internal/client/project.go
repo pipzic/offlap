@@ -45,6 +45,21 @@ type Settings struct {
 	CPUs          float64           `toml:"cpus"`
 	Time          string            `toml:"time"`
 	Silence       string            `toml:"silence"`
+	Git           bool              `toml:"git"`     // send the history too
+	Tunnels       map[string]string `toml:"tunnels"` // name -> address the laptop can reach
+	Data          map[string]string `toml:"data"`    // name -> path on the laptop
+	Needs         []string          `toml:"needs"`   // names of services
+}
+
+// Service is a program the tests talk to, in a container beside the command.
+type Service struct {
+	Image   string            `toml:"image"`
+	Port    int               `toml:"port"`
+	Env     map[string]string `toml:"env"`
+	Command []string          `toml:"command"`
+	Ready   string            `toml:"ready"`
+	Tmpfs   []string          `toml:"tmpfs"`
+	Memory  string            `toml:"memory"`
 }
 
 type Project struct {
@@ -52,7 +67,8 @@ type Project struct {
 	Name string
 	Dir  string // where the caller stands inside it
 	Settings
-	Tasks map[string]Settings
+	Tasks    map[string]Settings
+	Services map[string]Service
 }
 
 // FindProject looks for offlap.toml from dir up, then for the root of the repository. Without
@@ -100,7 +116,8 @@ func (p *Project) read() error {
 	var f struct {
 		Name string `toml:"name"`
 		Settings
-		Tasks map[string]Settings `toml:"tasks"`
+		Tasks    map[string]Settings `toml:"tasks"`
+		Services map[string]Service  `toml:"services"`
 	}
 	md, err := toml.Decode(string(text), &f)
 	if err != nil {
@@ -116,7 +133,15 @@ func (p *Project) read() error {
 	if f.Name != "" {
 		p.Name = f.Name
 	}
-	p.Settings, p.Tasks = f.Settings, f.Tasks
+	p.Settings, p.Tasks, p.Services = f.Settings, f.Tasks, f.Services
+	for name, s := range p.Services {
+		if s.Image == "" || s.Port < 1 || s.Port > 65535 || !variable.MatchString(name) {
+			return fmt.Errorf("%s: service %q needs `image`, `port` and a name fit for a variable", path, name)
+		}
+		if _, err := ParseSize(s.Memory); err != nil {
+			return fmt.Errorf("%s: service %q: memory: %w", path, name, err)
+		}
+	}
 	for name, t := range p.Tasks {
 		if t.Run == nil {
 			return fmt.Errorf("%s: task %q has no `run`", path, name)
@@ -180,6 +205,9 @@ func (s Settings) With(o Settings) Settings {
 		s.CPUs = o.CPUs
 	}
 	s.Env, s.BuildArgs = join(s.Env, o.Env), join(s.BuildArgs, o.BuildArgs)
+	s.Tunnels, s.Data = join(s.Tunnels, o.Tunnels), join(s.Data, o.Data)
+	s.Git = s.Git || o.Git
+	list(&s.Needs, o.Needs)
 	return s
 }
 
@@ -218,10 +246,42 @@ func (s Settings) Check() error {
 			return fmt.Errorf("cache: %q must be a full path inside the container", c)
 		}
 	}
+	for _, m := range []map[string]string{s.Tunnels, s.Data} {
+		for name := range m {
+			if !variable.MatchString(name) {
+				return fmt.Errorf("%q is not a name for a variable", name)
+			}
+		}
+	}
 	if s.Dir != "" && !filepath.IsLocal(s.Dir) {
 		return fmt.Errorf("dir: %q is outside the project", s.Dir)
 	}
 	return nil
+}
+
+var variable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// Beside finds the services the settings need.
+func (p *Project) Beside(s Settings) (all []wire.Service, err error) {
+	for _, name := range s.Needs {
+		d, ok := p.Services[name]
+		if !ok {
+			return nil, fmt.Errorf("needs: there is no [services.%s] in %s", name, ProjectFile)
+		}
+		memory, _ := ParseSize(d.Memory)
+		all = append(all, wire.Service{Name: name, Image: d.Image, Port: d.Port, Env: d.Env, Command: d.Command,
+			Ready: d.Ready, Tmpfs: d.Tmpfs, Memory: memory})
+	}
+	return all, nil
+}
+
+// Targets gives the tunnels as names and addresses in the same order.
+func (s Settings) Targets() (names, targets []string) {
+	names = slices.Sorted(maps.Keys(s.Tunnels))
+	for _, n := range names {
+		targets = append(targets, address(s.Tunnels[n]))
+	}
+	return names, targets
 }
 
 // Spec turns the settings into what the server understands.

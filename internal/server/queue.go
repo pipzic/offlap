@@ -18,8 +18,13 @@ func fit(spec *wire.Spec) error {
 	if spec.Memory == 0 {
 		spec.Memory = totalMemory() / 2
 	}
-	if all := room(); spec.Memory > all {
-		return wire.Errorf(wire.KindBad, "the run asks for %s of memory, this server can give %s", size(spec.Memory), size(all))
+	for i := range spec.Services {
+		if spec.Services[i].Memory == 0 {
+			spec.Services[i].Memory = 512 << 20
+		}
+	}
+	if all := room(); spec.Need() > all {
+		return wire.Errorf(wire.KindBad, "the run asks for %s of memory, this server can give %s", size(spec.Need()), size(all))
 	}
 	return nil
 }
@@ -40,13 +45,13 @@ func turn(active []wire.Status, me *wire.Status) (ahead []string) {
 		switch {
 		case st.Spec.ID == me.Spec.ID:
 		case st.State != wire.Queued:
-			used += st.Spec.Memory
+			used += st.Spec.Need()
 			working = append(working, st.Spec.ID)
 		case st.Created.Before(me.Created) || st.Created.Equal(me.Created) && st.Spec.ID < me.Spec.ID:
 			ahead = append(ahead, st.Spec.ID)
 		}
 	}
-	if used+me.Spec.Memory > room() {
+	if used+me.Spec.Need() > room() {
 		ahead = append(working, ahead...)
 	}
 	return ahead

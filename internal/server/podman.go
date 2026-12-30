@@ -25,6 +25,8 @@ type podman struct {
 	image string // what to run: a name or a tag of our own
 	id    string // of the image
 	user  string // "uid:gid" when the image does not work as root
+	net   string // container whose network the others share
+	stops []func()
 }
 
 const workdir = "/work"
@@ -56,10 +58,25 @@ func (p *podman) stage(ctx context.Context, j job) (int, error) {
 	return p.do(ctx, j)
 }
 
-func (p *podman) prepare(ctx context.Context) (int, error) {
-	spec := &p.st.Spec
+// start wakes Podman up and brings the services.
+func (p *podman) start(ctx context.Context, inside bool) error {
 	os.Setenv("PATH", getenv(p.login, "PATH"))
 	if err := p.machine(ctx); err != nil {
+		return err
+	}
+	return p.services(ctx, inside)
+}
+
+func (p *podman) stop() {
+	for i := len(p.stops) - 1; i >= 0; i-- {
+		p.stops[i]()
+	}
+	p.stops = nil
+}
+
+func (p *podman) prepare(ctx context.Context) (int, error) {
+	spec := &p.st.Spec
+	if err := p.start(ctx, true); err != nil {
 		return 0, err
 	}
 	if code, err := p.obtain(ctx); code != 0 || err != nil {
@@ -263,6 +280,14 @@ func (p *podman) arguments(name, dir string, argv []string) (args, env []string)
 			args = append(args, "--cpus", fmt.Sprint(spec.CPUs))
 		}
 	}
+	if p.net != "" {
+		args = append(args, "--network", "container:"+p.net)
+	} else {
+		args = append(args, p.network()...)
+	}
+	for _, d := range spec.Data {
+		args = append(args, "-v", p.home.data(d.Manifest)+":/data/"+d.Name+":ro")
+	}
 	if hasInit() {
 		// A shell as the first process of a container does not hear a request to end.
 		args = append(args, "--init")
@@ -334,4 +359,7 @@ func (p *podman) outOfMemory() bool {
 	return out == "true"
 }
 
-func (p *podman) close() { podmanOut("rm", "-f", "-t", "0", p.name()) }
+func (p *podman) close() {
+	podmanOut("rm", "-f", "-t", "0", p.name())
+	p.stop()
+}

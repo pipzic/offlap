@@ -39,6 +39,7 @@ func (h Home) tidy() {
 			files.Remove(dir)
 		}
 	})
+	h.dropData(old)
 	h.dropBlobs(old)
 	h.dropHelpers(old)
 	low := func() bool { return freeDisk(string(h)) < wantFree }
@@ -51,6 +52,7 @@ func (h Home) tidy() {
 		}
 	})
 	if low() {
+		h.dropData(time.Now().Add(-24 * time.Hour))
 		h.dropBlobs(time.Now().Add(-24 * time.Hour))
 	}
 	for i := len(runs) - 1; i >= 0 && low(); i-- {
@@ -75,6 +77,23 @@ func (h Home) slots(f func(dir string, used time.Time)) {
 		}
 		l.Close()
 		os.Remove(filepath.Dir(dir)) // only when it is empty
+	}
+}
+
+// dropData removes data no run used since then; a run marks what it uses.
+func (h Home) dropData(before time.Time) {
+	used := map[string]bool{}
+	for _, st := range h.active() {
+		for _, d := range st.Spec.Data {
+			used[d.Manifest] = true
+		}
+	}
+	list, _ := os.ReadDir(h.path("data"))
+	for _, d := range list {
+		name, _, _ := strings.Cut(d.Name(), ".")
+		if st, err := d.Info(); err == nil && st.ModTime().Before(before) && !used[name] {
+			files.Remove(h.path("data", d.Name()))
+		}
 	}
 }
 
@@ -146,6 +165,7 @@ func (h Home) clean(r wire.CleanRequest) (*wire.CleanReply, error) {
 		h.cleanPodman(r, reply)
 	}
 	if r.Project == "" {
+		drop("data", h.path("data"))
 		drop("files of projects", h.path("blobs"))
 	}
 	if r.All {

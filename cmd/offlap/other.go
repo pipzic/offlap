@@ -335,7 +335,7 @@ func cmdFiles(_ context.Context, args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	list, err := client.List(p.Root, append(p.Include, o["include"]...), append(p.Exclude, o["exclude"]...))
+	list, err := client.List(p.Root, append(p.Include, o["include"]...), append(p.Exclude, o["exclude"]...), p.Git)
 	if err != nil {
 		return 0, plain(err)
 	}

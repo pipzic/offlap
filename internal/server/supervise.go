@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -27,8 +28,11 @@ type supervisor struct {
 	secrets map[string]string
 	login   []string // environment of the user
 	scoped  bool     // the system can limit memory
-	awake   int      // process that keeps a Mac from sleeping
+	apart   apart
 	slot    *slot
+	places  map[string]string // of services, tunnels and data, for the variables of the command
+	tunnels *tunnels
+	gone    atomic.Bool // the laptop was not there when the command needed it
 }
 
 const ready = "ready\n"
@@ -41,7 +45,7 @@ func Supervise(h Home, id string) error {
 		return err
 	}
 	defer l.Close()
-	s := &supervisor{home: h, id: id}
+	s := &supervisor{home: h, id: id, places: map[string]string{}}
 	if err := json.NewDecoder(os.Stdin).Decode(&s.secrets); err != nil {
 		return err
 	}
@@ -53,7 +57,7 @@ func Supervise(h Home, id string) error {
 	os.Stdin.Close()
 
 	adopt()
-	s.awake = stayAwake()
+	s.apart.add(stayAwake())
 	ctx, cancel := context.WithCancelCause(context.Background())
 	go s.listen(cancel)
 
@@ -123,7 +127,14 @@ func (s *supervisor) carry(ctx context.Context) (outcome string, code int, err e
 	if err := s.slot.lay(s.home.blobs(), spec); err != nil {
 		return "", -1, err
 	}
-	var eng engine = &native{s}
+	if err := s.layData(); err != nil {
+		return "", -1, err
+	}
+	defer s.tunnels.close()
+	if err := s.openTunnels(); err != nil {
+		return "", -1, err
+	}
+	var eng engine = &native{supervisor: s}
 	if spec.InPodman() {
 		eng = &podman{supervisor: s}
 	}
@@ -157,6 +168,9 @@ func (s *supervisor) carry(ctx context.Context) (outcome string, code int, err e
 	}
 	if err == nil && code != 0 && freeDisk(string(s.home)) < 2*minDisk {
 		s.note("the disk of the server is almost full, the command may have failed because of it")
+	}
+	if s.gone.Load() {
+		s.note("the laptop was away when the command asked for an address behind it, so some connections failed")
 	}
 	if got := s.collect(eng); got != nil && err == nil {
 		err = got
@@ -299,6 +313,13 @@ func (s *slot) lay(store files.Store, spec *wire.Spec) error {
 			return err
 		}
 	}
+	if spec.Git {
+		// The settings of the repository stay on the laptop: they can hold a password.
+		text := "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n"
+		if err := os.WriteFile(filepath.Join(s.files(), ".git", "config"), []byte(text), 0o644); err != nil {
+			return err
+		}
+	}
 	s.state.Manifest = spec.Manifest
 	return s.save()
 }
@@ -362,8 +383,11 @@ func (s *supervisor) variables() map[string]string {
 	if n := s.st.Spec.CPUs; n > 0 {
 		env["OFFLAP_CPUS"] = strconv.Itoa(max(int(n), 1))
 	}
-	for k, v := range s.st.Spec.Env {
+	for k, v := range s.places {
 		env[k] = v
+	}
+	for k, v := range s.st.Spec.Env {
+		env[k] = s.expand(v)
 	}
 	for k, v := range s.secrets {
 		env[k] = v
