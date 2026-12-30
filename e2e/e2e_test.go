@@ -614,7 +614,7 @@ func TestNoServer(t *testing.T) {
 	if !strings.Contains(a.err, "Network is unreachable") || b.read("here") != "" {
 		t.Errorf("%s", a.err)
 	}
-	if r := b.json(120, "run", "--json", "--", "true"); r.Outcome != "no-connection" || !strings.Contains(r.Message, "unreachable") {
+	if r := b.json(120, "run", "--json", "--", "true"); r.Outcome != "no-connection" || !strings.Contains(r.Message, "unreachable") || !strings.Contains(r.Message, "nothing was started") {
 		t.Errorf("%+v", r)
 	}
 	os.Remove(filepath.Join(filepath.Dir(b.dir), "down"))

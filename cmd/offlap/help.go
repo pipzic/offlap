@@ -155,12 +155,13 @@ offlap show [RUN] [--json]
 State of a run, its exit code and why it ended, which code it was, time, memory, results.
 `,
 	"logs": `
-offlap logs [RUN] [--tail N] [--grep REGEXP [--context N]] [--from BYTE] [--follow] [--prepare]
+offlap logs [RUN] [--tail N] [--grep REGEXP [--context N]] [--from BYTE] [--follow] [--prepare] [--all]
 
 Output of a run, also while it goes. The search happens on the server, nothing is run again.
   offlap logs --tail 100
   offlap logs --grep 'FAILED|Error' --context 5
   --prepare            output of the preparation, not of the command
+  --all                everything; an AI agent gets the last 200 lines without it
 `,
 	"shell": `
 offlap shell [flags of run] [TASK]

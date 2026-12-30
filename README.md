@@ -224,8 +224,9 @@ name: offlap
 description: Run tests and builds of a project on another machine with offlap instead of this laptop.
 ---
 Run tests and builds with `offlap run --wait 9m -- COMMAND`, or `offlap run --wait 9m TASK` when the
-project has an `offlap.toml`. After code 120 or 121 the run goes on: call `offlap wait`, do not start
-it again. Look for the reason of a failure with `offlap logs --grep`. The rest: `offlap help`.
+project has an `offlap.toml`. After code 121, or 120 without "nothing was started", the run goes on:
+call `offlap wait NAME` with the name offlap printed, do not start it again. Look for the reason of a
+failure with `offlap logs NAME --grep REGEXP`. The rest: `offlap help`.
 ```
 
 ## How it works

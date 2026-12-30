@@ -135,7 +135,11 @@ func judge(name string, err error) (code int, outcome, text string) {
 	case errors.Is(err, context.Canceled):
 		return exitBreak, "interrupted", "interrupted"
 	case errors.Is(err, client.ErrConnect), errors.Is(err, wire.ErrLost):
-		return exitConnect, "no-connection", err.Error()
+		text = err.Error()
+		if (name == "run" || name == "shell") && current == "" { // else `offlap wait` would show an older run
+			text += "; nothing was started"
+		}
+		return exitConnect, "no-connection", text
 	case wire.IsKind(err, wire.KindBusy):
 		return exitBusy, "busy", err.Error()
 	case wire.IsKind(err, wire.KindBad), wire.IsKind(err, wire.KindNotFound), errors.Is(err, errPlain):

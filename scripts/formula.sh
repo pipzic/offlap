@@ -18,7 +18,6 @@ cat >offlap.rb <<END
 class Offlap < Formula
   desc "Run tests and builds on another machine over SSH"
   homepage "https://github.com/pipzic/offlap"
-  version "${tag#v}"
   license "Apache-2.0"
 
   on_macos do
