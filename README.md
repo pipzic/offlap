@@ -45,11 +45,34 @@ offlap wait --wait 5m                        # code 121 when it is still running
 
 offlap list                                  # runs of this project
 offlap logs --grep 'FAILED|Error' -C 5       # search the output on the server
+offlap shell                                 # look around in the same environment
 offlap stop                                  # stop with all its processes
 offlap files                                 # what would be sent
 ```
 
 `offlap help COMMAND` tells the rest.
+
+### On the machine itself or in a container
+
+By default the command uses the tools of the server, as if you had logged in. With an image it runs
+in a container, with Podman and without root:
+
+```sh
+offlap run --image docker.io/library/golang:1.27 -- go test ./...
+offlap run --containerfile Containerfile -- make test   # the image of your file, built when it changes
+offlap run --image docker.io/library/debian:13 --platform linux/arm64 -- make
+```
+
+Everything else is the same: files, output, exit codes, limits, results. offlap never switches from
+one way to the other by itself. If the server has no Podman, bring it once:
+
+```sh
+offlap doctor     # what the server has and what is missing; changes nothing
+offlap setup      # shows the commands, asks, runs them
+```
+
+A Mac server needs no setup for native runs. For containers Podman makes a small virtual machine
+there; `offlap setup` does that too.
 
 ### Several machines
 
@@ -91,6 +114,36 @@ offlap run test -- -k login     # more arguments for the command
 `prepare` runs once and again only when the files it depends on change (`prepare_inputs`; by default
 the usual ones: `requirements*.txt`, `pyproject.toml`, `package-lock.json`, `go.sum`, …). Directories
 like `.venv`, `node_modules` and `target` stay on the server between runs; add yours with `keep`.
+
+### What tests need around them
+
+```toml
+[services.DB]                       # lives as long as the run, one for every run
+image = "docker.io/library/postgres:18"
+port  = 5432
+env   = { POSTGRES_PASSWORD = "test" }
+ready = "pg_isready -U postgres"    # without it: somebody listens on the port
+tmpfs = ["/var/lib/postgresql"]     # data in memory
+
+[tasks.test]
+run   = "pytest -q"
+needs = ["DB"]
+env   = { DATABASE_URL = "postgres://postgres:test@${DB}/postgres" }
+
+[tasks.test.tunnels]
+API = "localhost:8080"              # something only the laptop can reach
+
+[tasks.test.data]
+MODELS = "~/models"                 # big files outside the project, sent once
+```
+
+The command finds the addresses and the place of the data in the variables `DB`, `API` and
+`MODELS`, and `${DB}` works in the values of `env`. The same on the command line:
+`--tunnel API=localhost:8080`, `--data MODELS=~/models`. A run with a tunnel needs the laptop until
+its end, and offlap says so. `--git` or `git = true` sends the history of the repository too.
+
+A project file can come from a stranger. What it asks from your laptop (variables, files, addresses)
+works only after you agreed once, with `offlap allow`.
 
 ### Limits and the queue
 

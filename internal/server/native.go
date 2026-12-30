@@ -64,6 +64,10 @@ func (n *native) prepare(ctx context.Context) (int, error) {
 }
 
 func (n *native) command(argv []string) job {
+	if n.st.Spec.Shell {
+		self, _ := os.Executable()
+		return n.job([]string{self, "hold", n.home.run(n.id, "shell")})
+	}
 	argv, err := n.script(argv, "")
 	if err != nil {
 		argv = []string{"false"}

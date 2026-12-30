@@ -5,5 +5,9 @@
 - Runs on another Linux or macOS machine over ordinary SSH: files, output, exit code, results.
 - Runs belong to the server: they survive a lost connection and a closed laptop.
 - Several runs at once, a queue by memory, limits of memory, processors, time and silence.
+- Runs in containers with rootless Podman: an image or the Containerfile of the project.
+- `offlap doctor` and `offlap setup` check a server and bring what is missing after a question.
+- Services beside the tests, tunnels to the laptop, data from outside the project, git history.
+- A shell in the environment of a task.
 - Tasks in `offlap.toml`, an environment that is made once and used again.
 - Secrets stay on the laptop unless they are named, and never reach a command line, a log or a disk.

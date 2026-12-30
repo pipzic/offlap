@@ -168,6 +168,13 @@ func (s Server) Shell(ctx context.Context, script string, root bool) error {
 	return c.Run()
 }
 
+// Attach gives the terminal to the shell of a run.
+func (s Server) Attach(ctx context.Context, id string) error {
+	c := s.ssh(ctx, []string{"-tt"}, place+`exec "$h/helper-`+helpers.Version()+`" attach `+id)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return c.Run()
+}
+
 func (s Server) advice(text string) string {
 	switch {
 	case strings.Contains(text, "Host key verification failed"):

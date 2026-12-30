@@ -154,6 +154,7 @@ type Spec struct {
 
 	Argv   []string          `json:"argv"`
 	Script string            `json:"script,omitempty"` // text of a script; Argv are its arguments then
+	Shell  bool              `json:"shell,omitempty"`  // no command: a person comes in with a terminal
 	Dir    string            `json:"dir,omitempty"`    // directory inside the project
 	Env    map[string]string `json:"env,omitempty"`
 	// Names of secret variables, for the record.

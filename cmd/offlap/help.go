@@ -15,8 +15,10 @@ Commands
   list     runs of this project
   show     everything about one run
   logs     output of a run: the last lines, a search, all of it
+  shell    a terminal in the same environment, to look around
   get      bring back the files a run made
   stop     stop a run with all its processes
+  init     write offlap.toml for this project
   allow    agree to what the project file wants from this laptop
   files    which files would be sent
   server   machines to run on and what they can do
@@ -105,6 +107,19 @@ Output of a run, also while it goes. The search happens on the server, nothing i
   offlap logs --tail 100
   offlap logs --grep 'FAILED|Error' --context 5
   --prepare            output of the preparation, not of the command
+`,
+	"shell": `
+offlap shell [flags of run] [TASK]
+
+Opens a shell on the server with the files of the project as they are now, in the environment of
+the task or of the flags: the same image, services, tunnels and variables. Everything goes away
+when you leave the shell.
+`,
+	"init": `
+offlap init
+
+Writes offlap.toml for this project from what it finds: Python, Node.js, Go, Rust or a Makefile.
+Look it over; every line in it is yours to change.
 `,
 	"get": `
 offlap get [RUN] [--to DIR] [--overwrite] [--json]

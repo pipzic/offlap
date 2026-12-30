@@ -86,6 +86,9 @@ func TestData(t *testing.T) {
 
 func TestGit(t *testing.T) {
 	b := newBox(t)
+	if !strings.Contains(b.ok("server", "list").out, "git") {
+		t.Skip("the server has no git")
+	}
 	b.sh(`git config user.name t; git config user.email t@example.com; git commit -qm one; git tag v1.2; git worktree add -q ../second; cd ../second; echo more > more.txt; git add more.txt; git commit -qm two; echo changed >> a.txt`)
 	line := `git describe --tags; git status --porcelain; git log --format=%s | tr '\n' ' '`
 	if a := b.offlap("run", "--", "git", "log"); a.code == 0 {

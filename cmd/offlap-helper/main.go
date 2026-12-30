@@ -19,6 +19,10 @@ func main() {
 		err = server.Supervise(h, args[1])
 	case "exec":
 		server.Exec(args[1])
+	case "hold":
+		err = server.Hold(args[1])
+	case "attach":
+		err = server.Attach(h, args[1])
 	case "env":
 		server.PrintEnv()
 	default:

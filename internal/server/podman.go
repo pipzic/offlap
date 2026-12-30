@@ -138,9 +138,14 @@ func (p *podman) obtain(ctx context.Context) (int, error) {
 		// The same name can hold an image of another architecture.
 		arch, err := podmanOut("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", p.image)
 		if err == nil && strings.HasPrefix(platform, arch) {
+			p.home.usedImage(p.image, false)
 			return 0, nil
 		}
-		return p.step(ctx, "pull", "--platform", platform, spec.Image)
+		code, err := p.step(ctx, "pull", "--platform", platform, spec.Image)
+		if err == nil && code == 0 {
+			p.home.usedImage(p.image, true)
+		}
+		return code, err
 	}
 	file := filepath.Join(p.slot.files(), spec.Containerfile)
 	text, err := os.ReadFile(file)
@@ -159,6 +164,7 @@ func (p *podman) obtain(ctx context.Context) (int, error) {
 	repo := "localhost/offlap/" + strings.ToLower(spec.Project)
 	p.image = repo + ":" + mark[:16]
 	if _, err := podmanOut("image", "inspect", "--format", "{{.Id}}", p.image); err == nil {
+		p.home.usedImage(p.image, false)
 		return 0, nil
 	}
 	args := []string{"build", "--platform", platform, "-t", p.image, "-f", file,
@@ -172,9 +178,35 @@ func (p *podman) obtain(ctx context.Context) (int, error) {
 	}
 	code, err := p.step(ctx, append(args, p.slot.files())...)
 	if code == 0 && err == nil {
+		p.home.usedImage(p.image, true)
 		p.forget(repo)
 	}
 	return code, err
+}
+
+// usedImage keeps the time an image was used. Only images offlap itself brought are written down,
+// so it never removes what somebody else put there.
+func (h Home) usedImage(name string, ours bool) {
+	mark := h.path("images", files.HashBytes([]byte(name)))
+	now := time.Now()
+	if os.Chtimes(mark, now, now) != nil && ours {
+		os.MkdirAll(filepath.Dir(mark), 0o700)
+		os.WriteFile(mark, []byte(name), 0o600)
+	}
+}
+
+func (h Home) dropImages(before time.Time) {
+	list, _ := os.ReadDir(h.path("images"))
+	for _, d := range list {
+		mark := h.path("images", d.Name())
+		if st, err := d.Info(); err != nil || !st.ModTime().Before(before) {
+			continue
+		}
+		name, _ := os.ReadFile(mark)
+		if _, err := podmanOut("rmi", string(name)); err == nil || strings.Contains(err.Error(), "not known") {
+			os.Remove(mark)
+		}
+	}
 }
 
 func isSocket(path string) bool {
@@ -302,6 +334,8 @@ func (p *podman) arguments(name, dir string, argv []string) (args, env []string)
 	for _, c := range spec.Cache {
 		from := p.home.path("cache", spec.Project, strings.ReplaceAll(strings.Trim(c, "/"), "/", "_"))
 		os.MkdirAll(from, 0o755)
+		now := time.Now()
+		os.Chtimes(filepath.Dir(from), now, now)
 		args = append(args, "-v", from+":"+c)
 	}
 	if spec.Script != "" {
@@ -337,6 +371,9 @@ func stopper(name string) func(time.Duration) {
 }
 
 func (p *podman) command(argv []string) job {
+	if p.st.Spec.Shell {
+		argv = waiting
+	}
 	argv, err := p.script(argv, "/offlap/script")
 	if err != nil {
 		p.note("%v", err)

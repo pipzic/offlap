@@ -231,7 +231,7 @@ func (l *Link) Follow(ctx context.Context, q wire.LogsRequest, out io.Writer) (i
 }
 
 // Watch calls f with every change of the run until it is done.
-func (l *Link) Watch(ctx context.Context, id string, f func(*wire.Status)) (*wire.Status, error) {
+func (l *Link) Watch(ctx context.Context, id string, f func(*wire.Status) error) (*wire.Status, error) {
 	var last *wire.Status
 	err := l.Do(ctx, func(s *wire.Session) error {
 		st, err := s.Open(wire.Watch, wire.RunRequest{ID: id})
@@ -246,7 +246,9 @@ func (l *Link) Watch(ctx context.Context, id string, f func(*wire.Status)) (*wir
 			}
 			l.Progress()
 			last = &now
-			f(last)
+			if err := f(last); err != nil {
+				return err
+			}
 			if now.State == wire.Done {
 				return nil
 			}

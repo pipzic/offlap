@@ -40,6 +40,8 @@ func (h Home) tidy() {
 		}
 	})
 	h.dropData(old)
+	h.dropCaches(old)
+	h.dropImages(old)
 	h.dropBlobs(old)
 	h.dropHelpers(old)
 	low := func() bool { return freeDisk(string(h)) < wantFree }
@@ -52,8 +54,11 @@ func (h Home) tidy() {
 		}
 	})
 	if low() {
-		h.dropData(time.Now().Add(-24 * time.Hour))
-		h.dropBlobs(time.Now().Add(-24 * time.Hour))
+		day := time.Now().Add(-24 * time.Hour)
+		h.dropBlobs(day)
+		h.dropData(day)
+		h.dropCaches(day)
+		h.dropImages(day)
 	}
 	for i := len(runs) - 1; i >= 0 && low(); i-- {
 		if st := runs[i]; st.State == wire.Done && time.Since(st.Created) > 24*time.Hour {
@@ -77,6 +82,20 @@ func (h Home) slots(f func(dir string, used time.Time)) {
 		}
 		l.Close()
 		os.Remove(filepath.Dir(dir)) // only when it is empty
+	}
+}
+
+// dropCaches removes the caches of projects that were not run since then.
+func (h Home) dropCaches(before time.Time) {
+	used := map[string]bool{".users": true}
+	for _, st := range h.active() {
+		used[st.Spec.Project] = true
+	}
+	list, _ := os.ReadDir(h.path("cache"))
+	for _, d := range list {
+		if st, err := d.Info(); err == nil && st.ModTime().Before(before) && !used[d.Name()] {
+			files.Remove(h.path("cache", d.Name()))
+		}
 	}
 }
 
@@ -186,6 +205,9 @@ func (h Home) cleanPodman(r wire.CleanRequest, reply *wire.CleanReply) {
 				output("podman", "rm", "-f", "-t", "0", "offlap-"+id, "offlap-"+id+"-prepare")
 			}
 		}
+	}
+	if r.All && !r.DryRun {
+		h.dropImages(time.Now().Add(time.Minute))
 	}
 	ref := "localhost/offlap/*"
 	if r.Project != "" {

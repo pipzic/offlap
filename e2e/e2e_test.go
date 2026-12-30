@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -544,4 +545,39 @@ func TestClean(t *testing.T) {
 			t.Errorf("%s is still there", b.server)
 		}
 	}
+}
+
+func TestShell(t *testing.T) {
+	b := newBox(t)
+	b.want(119, "shell")
+	b.write("offlap.toml", "[env]\nWHO = 'me'\n[tasks.test]\nrun = 'true'\nenv = {WHAT = 'it'}\n")
+	args := []string{"-q", "/dev/null", bin, "shell", "test"}
+	if runtime.GOOS == "linux" {
+		args = []string{"-qec", bin + " shell test", "/dev/null"}
+	}
+	c := exec.Command("script", args...)
+	c.Dir, c.Env = b.dir, append(b.env, "SHELL=/bin/sh")
+	in, err := c.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	c.Stdout, c.Stderr = &out, &out
+	if err := c.Start(); err != nil {
+		t.Skip(err)
+	}
+	time.Sleep(4 * time.Second)
+	fmt.Fprint(in, "echo $((40+2)) $WHO $WHAT; cat a.txt; exit\n")
+	done := make(chan error)
+	go func() { done <- c.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		c.Process.Kill()
+		t.Errorf("the shell did not end")
+	}
+	if !strings.Contains(out.String(), "42 me it") || !strings.Contains(out.String(), "hello") {
+		t.Errorf("%q", out.String())
+	}
+	b.until("the run ends with the shell", func() bool { return b.json(0, "show", "--json").State == "done" })
 }

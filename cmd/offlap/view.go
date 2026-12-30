@@ -158,7 +158,7 @@ func (v *view) follow(ctx context.Context, l *client.Link, id string) (int, erro
 		}()
 	}
 	state, ahead, notes := "", "", 0
-	st, err := l.Watch(ctx, id, func(st *wire.Status) {
+	st, err := l.Watch(ctx, id, func(st *wire.Status) error {
 		if now := strings.Join(st.Ahead, ", "); st.State == wire.Queued && now != ahead {
 			ahead = now
 			say("%s waits for %s", id, now)
@@ -170,6 +170,7 @@ func (v *view) follow(ctx context.Context, l *client.Link, id string) (int, erro
 		for ; notes < len(st.Notes); notes++ {
 			say("note: %s", st.Notes[notes])
 		}
+		return nil
 	})
 	if err == nil {
 		err = <-printed

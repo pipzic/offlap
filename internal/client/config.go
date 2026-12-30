@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -159,6 +160,7 @@ type Record struct {
 	Created time.Time `json:"created"`
 	// Where the tunnels of the run lead. The server is not asked: it must not choose what to open here.
 	Tunnels map[string]string `json:"tunnels,omitempty"`
+	Refused bool              `json:"refused,omitempty"` // the server did not take it
 }
 
 func recordsPath() string { return filepath.Join(stateDir(), "runs.jsonl") }
@@ -191,9 +193,14 @@ func Records() []Record {
 	var all []Record
 	for line := range bytes.Lines(data) {
 		var r Record
-		if json.Unmarshal(line, &r) == nil && r.ID != "" {
-			all = append(all, r)
+		if json.Unmarshal(line, &r) != nil || r.ID == "" {
+			continue
 		}
+		if r.Refused {
+			all = slices.DeleteFunc(all, func(o Record) bool { return o.ID == r.ID })
+			continue
+		}
+		all = append(all, r)
 	}
 	return all
 }

@@ -91,12 +91,53 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 	if err := agree(p); err != nil {
 		return 0, err
 	}
-	server, err := pick(o.last("on"))
+	r, err := start(ctx, p, o, set, spec, secrets)
 	if err != nil {
 		return 0, err
 	}
+	defer r.Close()
+	server, spec := r.Server, r.st.Spec
+	if o.on("detach") {
+		if len(set.Tunnels) > 0 {
+			say("the run needs this laptop (%s): keep `offlap wait %s` going", strings.Join(spec.Tunnels, ", "), spec.ID)
+		}
+		if v.json {
+			return 0, printJSON(newResult(server.Name, &r.st))
+		}
+		say("run %s on %s: %s", spec.ID, server.Name, spec.Name)
+		fmt.Println(spec.ID)
+		return 0, nil
+	}
+	extra := ""
+	if r.sent.Files > 0 {
+		extra = fmt.Sprintf(" (sent %s, %s)", count(r.sent.Files, "file"), size(r.sent.Bytes))
+	}
+	say("run %s on %s: %s%s", spec.ID, server.Name, spec.Name, extra)
+	v.project = p
+	v.tunnels = set.Tunnels
+	return v.follow(ctx, r.Link, spec.ID)
+}
+
+// started is a run on a server and the connection to it.
+type started struct {
+	*client.Link
+	st   wire.Status
+	sent client.Sent
+}
+
+// start sends what the run needs and hands it to the server.
+func start(ctx context.Context, p *client.Project, o options, set client.Settings, spec wire.Spec, secrets map[string]string) (*started, error) {
+	server, err := pick(o.last("on"))
+	if err != nil {
+		return nil, err
+	}
 	l := link(server)
-	defer l.Close()
+	fail := true
+	defer func() {
+		if fail {
+			l.Close()
+		}
+	}()
 	// Connecting and reading the project take about the same time, so they go together.
 	early := make(chan struct{})
 	go func() {
@@ -106,56 +147,45 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 	for name, path := range set.Data {
 		d, err := sendData(ctx, l, name, path)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		spec.Data = append(spec.Data, d)
 	}
-	var sent client.Sent
+	r := &started{Link: l}
 	for try := 0; ; try++ {
 		list, err := client.List(p.Root, set.Include, set.Exclude, set.Git)
 		if err != nil {
-			return 0, plain(err)
+			return nil, plain(err)
 		}
 		if len(list.Secrets) > 0 && try == 0 {
 			say("not sent, they look like secrets: %s (send with --include)", few(list.Secrets, 5))
 		}
 		if len(list.Files) == 0 {
-			return 0, plain(errors.New("the project has no files to send"))
+			return nil, plain(errors.New("the project has no files to send"))
 		}
 		spec.Commit, spec.Branch, spec.Changed = p.Version()
 		<-early
-		spec.Manifest, sent, err = l.Send(ctx, list.Files, list.Source)
+		spec.Manifest, r.sent, err = l.Send(ctx, list.Files, list.Source)
 		if err == nil {
 			break
 		}
 		if !errors.Is(err, client.ErrChanging) || try == 3 {
-			return 0, err
+			return nil, err
 		}
 	}
-	var st wire.Status
-	if err := l.Call(ctx, wire.Start, wire.StartRequest{Spec: spec, Secrets: secrets, NoWait: o.on("no-wait")}, &st); err != nil {
-		return 0, err
-	}
-	client.Remember(client.Record{ID: spec.ID, Server: server.Name, Address: server.Address, Root: p.Root, Name: spec.Name, Created: time.Now(), Tunnels: set.Tunnels})
-	if o.on("detach") {
-		if len(set.Tunnels) > 0 {
-			say("the run needs this laptop (%s): keep `offlap wait %s` going", strings.Join(spec.Tunnels, ", "), spec.ID)
+	// Written down first: whatever happens to this process, the run can be found.
+	note := client.Record{ID: spec.ID, Server: server.Name, Address: server.Address, Root: p.Root, Name: spec.Name, Created: time.Now(), Tunnels: set.Tunnels}
+	client.Remember(note)
+	if err := l.Call(ctx, wire.Start, wire.StartRequest{Spec: spec, Secrets: secrets, NoWait: o.on("no-wait")}, &r.st); err != nil {
+		var refused *wire.Error
+		if errors.As(err, &refused) {
+			note.Refused = true
+			client.Remember(note)
 		}
-		if v.json {
-			return 0, printJSON(newResult(server.Name, &st))
-		}
-		say("run %s on %s: %s", spec.ID, server.Name, spec.Name)
-		fmt.Println(spec.ID)
-		return 0, nil
+		return nil, err
 	}
-	extra := ""
-	if sent.Files > 0 {
-		extra = fmt.Sprintf(" (sent %s, %s)", count(sent.Files, "file"), size(sent.Bytes))
-	}
-	say("run %s on %s: %s%s", spec.ID, server.Name, spec.Name, extra)
-	v.project = p
-	v.tunnels = set.Tunnels
-	return v.follow(ctx, l, spec.ID)
+	fail = false
+	return r, nil
 }
 
 // agree makes sure a person knows what the project file wants from the laptop.

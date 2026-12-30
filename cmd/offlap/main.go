@@ -125,7 +125,7 @@ var commands map[string]func(context.Context, []string) (int, error)
 func init() {
 	commands = map[string]func(context.Context, []string) (int, error){
 		"run": cmdRun, "wait": cmdWait, "list": cmdList, "show": cmdShow, "logs": cmdLogs, "get": cmdGet, "stop": cmdStop,
-		"files": cmdFiles, "server": cmdServer, "clean": cmdClean, "doctor": cmdDoctor, "allow": cmdAllow, "setup": cmdSetup,
+		"files": cmdFiles, "server": cmdServer, "clean": cmdClean, "doctor": cmdDoctor, "allow": cmdAllow, "shell": cmdShell, "init": cmdInit, "setup": cmdSetup,
 		"version": func(context.Context, []string) (int, error) { fmt.Println("offlap", versionText()); return 0, nil },
 	}
 	for alias, name := range map[string]string{"ls": "list", "log": "logs", "servers": "server", "status": "show"} {

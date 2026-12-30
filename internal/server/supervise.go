@@ -118,6 +118,9 @@ func (s *supervisor) carry(ctx context.Context) (outcome string, code int, err e
 	s.login = loginEnv()
 	s.scoped = scoped()
 
+	if freeDisk(string(s.home)) < wantFree {
+		s.home.tidy()
+	}
 	if free := freeDisk(string(s.home)); free < 2*minDisk {
 		return "", -1, &ending{wire.OutOfDisk, fmt.Sprintf("only %s of disk is left on the server; free some with: offlap clean", size(free))}
 	}

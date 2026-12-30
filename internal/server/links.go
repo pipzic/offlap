@@ -41,7 +41,7 @@ func (s *supervisor) openTunnels() error {
 	s.tunnels = t
 	var err error
 	// The path of a socket may have about a hundred letters, the one of the run can be longer.
-	if t.dir, err = os.MkdirTemp("", "offlap"); err != nil {
+	if t.dir, err = os.MkdirTemp("/tmp", "offlap"); err != nil {
 		return err
 	}
 	if t.socket, err = net.Listen("unix", filepath.Join(t.dir, "s")); err != nil {
@@ -220,6 +220,9 @@ func (p *podman) service(ctx context.Context, sv *wire.Service, inside bool) err
 		if code, err := p.step(ctx, "pull", sv.Image); err != nil || code != 0 {
 			return or2(err, fail("the image %s did not come", sv.Image))
 		}
+		p.home.usedImage(sv.Image, true)
+	} else {
+		p.home.usedImage(sv.Image, false)
 	}
 	name := p.name() + "-" + sv.Name
 	args := []string{"podman", "--log-level=error", "run", "--rm", "--name", name, "--label", "offlap=" + p.supervisor.id,

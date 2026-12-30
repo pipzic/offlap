@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -73,5 +74,49 @@ func TestTailAndGrep(t *testing.T) {
 		if b.String() != c.want {
 			t.Errorf("%s around %d: %q, want %q", c.re, c.around, b.String(), c.want)
 		}
+	}
+}
+
+func TestTidy(t *testing.T) {
+	h := Home(t.TempDir())
+	old := time.Now().Add(-keepTime - time.Hour)
+	make := func(when time.Time, parts ...string) {
+		p := h.path(parts...)
+		os.MkdirAll(filepath.Dir(p), 0o700)
+		os.WriteFile(p, []byte("x"), 0o600)
+		os.Chtimes(p, when, when)
+		os.Chtimes(filepath.Dir(p), when, when)
+	}
+	run := func(id, state string, when time.Time) *os.File {
+		os.MkdirAll(h.run(id), 0o700)
+		writeJSON(h.run(id, "status.json"), &wire.Status{Spec: wire.Spec{ID: id, Project: "p-" + id}, State: state, Created: when})
+		l, err := lock(h.run(id, "lock"), syscall.LOCK_EX) // as its supervisor does
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	run("aold", wire.Done, old).Close()
+	run("anew", wire.Done, time.Now()).Close()
+	defer run("busy", wire.Running, old).Close()
+	for name, when := range map[string]time.Time{"old": old, "new": time.Now()} {
+		make(when, "work", "p-"+name, "0", "state.json")
+		make(when, "cache", "p-"+name, "f")
+		make(when, "blobs", "aa", name)
+		make(when, "data", name, "f")
+	}
+	make(old, "cache", "p-busy", "f")
+	h.tidy()
+	var left []string
+	for _, pattern := range []string{"runs/*", "work/*/*", "cache/*", "blobs/*/*", "data/*"} {
+		found, _ := filepath.Glob(h.path(pattern))
+		for _, f := range found {
+			rel, _ := filepath.Rel(string(h), f)
+			left = append(left, rel)
+		}
+	}
+	want := "runs/anew runs/busy work/p-new/0 cache/p-busy cache/p-new blobs/aa/new data/new"
+	if got := strings.Join(left, " "); got != want {
+		t.Errorf("left %s\nwant %s", got, want)
 	}
 }
