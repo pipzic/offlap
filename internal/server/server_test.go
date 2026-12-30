@@ -65,6 +65,18 @@ func TestTailAndGrep(t *testing.T) {
 		}
 		f.Close()
 	}
+	// A line without measure is cut, by the last lines and by a search.
+	os.WriteFile(path, []byte("start\nhit "+strings.Repeat("x", 9<<20)+"\nhit\n"), 0o600)
+	f, _ := os.Open(path)
+	if at := tail(f, 30); at < 4<<20 || at > 6<<20 {
+		t.Errorf("the last lines begin at %d", at)
+	}
+	f.Close()
+	var cut strings.Builder
+	grep(&cut, path, regexp.MustCompile("^hit"), 0, 0)
+	if s := cut.String(); len(s) > 3<<20 || !strings.HasPrefix(s, "2:hit x") || !strings.HasSuffix(s, "x\n3:hit\n") {
+		t.Errorf("a search gave %d bytes: %.20q", len(s), s)
+	}
 	os.WriteFile(path, []byte("one\ntwo\r\nthree\nfour\nfive\nsix\ntwo"), 0o600)
 	for _, c := range []struct {
 		re           string

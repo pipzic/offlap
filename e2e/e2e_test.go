@@ -359,7 +359,7 @@ func TestQueue(t *testing.T) {
 
 func TestLimits(t *testing.T) {
 	b := newBox(t)
-	r := b.json(123, "run", "--json", "--memory", "100M", "--", "sh", "-c", "echo start; tail /dev/zero; echo after")
+	r := b.json(123, "run", "--json", "--memory", "100M", "--", "sh", "-c", "echo start; awk 'BEGIN { while (1) a[n++] = n \" takes memory until there is no more of it\" }'; echo after")
 	if r.Outcome != "memory" || !strings.Contains(r.Message, "100 MB") || len(r.Tail) != 1 {
 		t.Errorf("memory: %+v", r)
 	}

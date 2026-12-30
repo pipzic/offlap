@@ -382,6 +382,9 @@ func (h Home) stream(out *wire.Stream, path string, q wire.LogsRequest) {
 	}
 }
 
+// tailLimit is how much the last lines may have; a program can print a gigabyte without an end of line.
+const tailLimit = 4 << 20
+
 // tail finds where the last n lines begin.
 func tail(f *os.File, n int) int64 {
 	end, err := f.Seek(0, io.SeekEnd)
@@ -401,6 +404,9 @@ func tail(f *os.File, n int) int64 {
 			}
 		}
 		first = false
+		if end-at >= tailLimit {
+			return at
+		}
 	}
 	return 0
 }
@@ -417,22 +423,41 @@ func grep(out io.Writer, path string, re *regexp.Regexp, around, last int) {
 		hit  bool
 		text string
 	}
-	var before, found []line
+	shown := 0
+	show := func(l line) {
+		if around > 0 && shown > 0 && l.n > shown+1 {
+			io.WriteString(out, "--\n")
+		}
+		shown = l.n
+		mark := ":"
+		if !l.hit {
+			mark = "-"
+		}
+		fmt.Fprintf(out, "%d%s%s", l.n, mark, l.text)
+	}
+	var before, kept []line
+	found := func(l line) {
+		if last == 0 {
+			show(l)
+		} else if kept = append(kept, l); len(kept) > last {
+			kept = kept[1:]
+		}
+	}
 	after := 0
 	r := bufio.NewReaderSize(f, 1<<20)
 	for n := 1; ; n++ {
-		text, err := r.ReadString('\n')
+		text, err := readLine(r)
 		if text != "" {
-			if err != nil {
-				text += "\n" // the last line may have no end yet
-			}
 			l := line{n, re.MatchString(strings.TrimRight(text, "\r\n")), text}
 			switch {
 			case l.hit:
-				found = append(append(found, before...), l)
+				for _, b := range before {
+					found(b)
+				}
+				found(l)
 				before, after = nil, around
 			case after > 0:
-				found = append(found, l)
+				found(l)
 				after--
 			case around > 0:
 				if before = append(before, l); len(before) > around {
@@ -444,18 +469,26 @@ func grep(out io.Writer, path string, re *regexp.Regexp, around, last int) {
 			break
 		}
 	}
-	if last > 0 && len(found) > last {
-		found = found[len(found)-last:]
+	for _, l := range kept {
+		show(l)
 	}
-	for i, l := range found {
-		if around > 0 && i > 0 && l.n > found[i-1].n+1 {
-			io.WriteString(out, "--\n")
+}
+
+// readLine reads a line with its end, which the last one may not have yet. Of a line without
+// measure only the start is kept.
+func readLine(r *bufio.Reader) (text string, err error) {
+	for {
+		part, err := r.ReadSlice('\n')
+		if len(text) < r.Size() {
+			text += string(part)
 		}
-		mark := ":"
-		if !l.hit {
-			mark = "-"
+		if err == bufio.ErrBufferFull {
+			continue
 		}
-		fmt.Fprintf(out, "%d%s%s", l.n, mark, l.text)
+		if text != "" && !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		return text, err
 	}
 }
 

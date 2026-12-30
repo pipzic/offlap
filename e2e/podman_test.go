@@ -133,8 +133,8 @@ get = ["made", "d"]
 		t.Errorf("a change was missed: %q", a.out)
 	}
 	// The layers of the first stage have no name; offlap has to know them to remove them one day.
-	b.ok("run", "--native", "--", "sh", "-c", `for id in $(podman images -aq --no-trunc --filter label=n=`+mark+` --filter dangling=true); do
-		grep -q "${id#sha256:}" "${OFFLAP_HOME:-$HOME/.offlap}"/images/* || exit 1; found=1; done; [ "$found" ]`)
+	b.ok("run", "--native", "--", "sh", "-c", `home=$(cd ../../../.. && pwd); for id in $(podman images -aq --no-trunc --filter label=n=`+mark+` --filter dangling=true); do
+		grep -q "${id#sha256:}" "$home"/images/* || exit 1; found=1; done; [ "$found" ]`)
 	b.write("Containerfile", "FROM "+image+"\nRUN echo problem >&2; exit 5\n")
 	r := b.json(122, "run", "test", "--json")
 	if r.Outcome != "prepare-failed" || !strings.Contains(strings.Join(r.Tail, "\n"), "problem") {
