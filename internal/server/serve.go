@@ -68,7 +68,11 @@ func (h Home) answer(st *wire.Stream) {
 			bad(err)
 			return
 		}
-		st.Answer(wire.HaveReply{Have: h.have(q.Manifest)}, nil)
+		have := h.have
+		if q.Data {
+			have = h.haveData
+		}
+		st.Answer(wire.HaveReply{Have: have(q.Manifest)}, nil)
 	case wire.Missing:
 		var m files.Manifest
 		if err := json.Unmarshal(r.Params, &m); err != nil {
@@ -196,8 +200,8 @@ func (h Home) start(q wire.StartRequest) (*wire.Status, error) {
 		return nil, wire.Errorf(wire.KindBad, "the files of the project are not on the server")
 	}
 	for _, d := range spec.Data {
-		if !h.have(d.Manifest) {
-			return nil, wire.Errorf(wire.KindBad, "the files of %s are not on the server", d.Name)
+		if err := h.layData(d); err != nil {
+			return nil, err
 		}
 	}
 	st := wire.Status{Spec: spec, State: wire.Queued, Created: time.Now()}

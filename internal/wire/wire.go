@@ -71,7 +71,8 @@ type Reply struct {
 }
 
 type HaveRequest struct {
-	Manifest string `json:"manifest"` // hash of the list of files
+	Manifest string `json:"manifest"`       // hash of the list of files
+	Data     bool   `json:"data,omitempty"` // from outside the project
 }
 
 type HaveReply struct {

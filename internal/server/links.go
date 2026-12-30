@@ -353,40 +353,48 @@ func (s *supervisor) expand(v string) string {
 	})
 }
 
-// layData puts the big files from outside the project into place. They are the same files as in
-// the store, not copies, and closed for writing.
-func (s *supervisor) layData() error {
-	for _, d := range s.st.Spec.Data {
-		dir := s.home.data(d.Manifest)
-		if !isDir(dir) {
-			m, err := s.home.blobs().Manifest(d.Manifest)
-			if err != nil {
-				return fmt.Errorf("data %s: %w", d.Name, err)
-			}
-			tmp := dir + "." + s.id
-			err = s.home.blobs().Link(tmp, m)
-			if err == nil {
-				err = os.Rename(tmp, dir)
-			}
-			if err != nil {
-				files.Remove(tmp)
-				if !isDir(dir) { // another run may have been faster
-					return fmt.Errorf("data %s: %w", d.Name, err)
-				}
-			}
-		}
-		now := time.Now()
-		os.Chtimes(dir, now, now)
-		at := dir
-		if d.File != "" {
-			at = filepath.Join(dir, d.File)
-		}
-		if s.st.Spec.InPodman() {
-			at = filepath.Join("/data", d.Name, d.File)
-		}
-		s.places[d.Name] = at
+// haveData tells whether data is in place. When a run changed it, it goes and has to be sent again.
+func (h Home) haveData(manifest string) bool {
+	m, err := h.blobs().Manifest(manifest)
+	dir := h.data(manifest)
+	if err != nil || !isDir(dir) {
+		return false
 	}
-	return nil
+	if !m.Intact(dir) {
+		files.Remove(dir)
+		return false
+	}
+	now := time.Now()
+	return h.blobs().Use(manifest) && os.Chtimes(dir, now, now) == nil
+}
+
+// layData puts what was sent into place.
+func (h Home) layData(d wire.Data) error {
+	return h.locked(func() error {
+		if h.haveData(d.Manifest) {
+			return nil
+		}
+		m, err := h.blobs().Manifest(d.Manifest)
+		if err != nil || len(h.missing(m)) > 0 {
+			return wire.Errorf(wire.KindBad, "the files of %s are not on the server", d.Name)
+		}
+		tmp := h.data(d.Manifest) + ".new"
+		files.Remove(tmp)
+		if err := h.blobs().Move(tmp, m); err != nil {
+			return fmt.Errorf("data %s: %w", d.Name, err)
+		}
+		return os.Rename(tmp, h.data(d.Manifest))
+	})
+}
+
+// placeData tells the command where its data is.
+func (s *supervisor) placeData() {
+	for _, d := range s.st.Spec.Data {
+		s.places[d.Name] = filepath.Join(s.home.data(d.Manifest), d.File)
+		if s.st.Spec.InPodman() {
+			s.places[d.Name] = filepath.Join("/data", d.Name, d.File)
+		}
+	}
 }
 
 func (h Home) data(manifest string) string { return h.path("data", manifest) }

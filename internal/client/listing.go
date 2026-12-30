@@ -146,6 +146,8 @@ func included(root string, include []string) ([]string, error) {
 func git(dir string, args ...string) (string, error) {
 	c := exec.Command("git", args...)
 	c.Dir = dir
+	// Looking at a repository must not change it.
+	c.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	var errs bytes.Buffer
 	c.Stderr = &errs
 	out, err := c.Output()

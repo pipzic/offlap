@@ -165,7 +165,7 @@ func start(ctx context.Context, p *client.Project, o options, set client.Setting
 		}
 		spec.Commit, spec.Branch, spec.Changed = p.Version()
 		<-early
-		spec.Manifest, r.sent, err = l.Send(ctx, list.Files, list.Source)
+		spec.Manifest, r.sent, err = l.Send(ctx, list.Files, false, list.Source)
 		if err == nil {
 			break
 		}
@@ -235,7 +235,7 @@ func sendData(ctx context.Context, l *client.Link, name, path string) (wire.Data
 		if len(list) == 0 {
 			return wire.Data{}, plain(fmt.Errorf("data %s: there are no files in %s", name, path))
 		}
-		hash, sent, err := l.Send(ctx, list, func(p string) string { return filepath.Join(root, p) })
+		hash, sent, err := l.Send(ctx, list, true, func(p string) string { return filepath.Join(root, p) })
 		if err == nil {
 			if sent.Files > 0 {
 				say("%s: sent %s, %s", name, count(sent.Files, "file"), size(sent.Bytes))

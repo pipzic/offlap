@@ -21,8 +21,8 @@ type Sent struct {
 
 // Send brings the project to the server: only the files that are not there. The hash names the
 // list of files.
-func (l *Link) Send(ctx context.Context, list files.Manifest, source func(path string) string) (hash string, sent Sent, err error) {
-	data, hash := list.Encode()
+func (l *Link) Send(ctx context.Context, list files.Manifest, data bool, source func(path string) string) (hash string, sent Sent, err error) {
+	text, hash := list.Encode()
 	where := map[string]wire.File{}
 	for _, f := range list {
 		where[f.Hash] = f
@@ -30,7 +30,7 @@ func (l *Link) Send(ctx context.Context, list files.Manifest, source func(path s
 	counted := map[string]bool{}
 	err = l.Do(ctx, func(s *wire.Session) error {
 		var have wire.HaveReply
-		if err := s.Call(wire.Have, wire.HaveRequest{Manifest: hash}, &have); err != nil || have.Have {
+		if err := s.Call(wire.Have, wire.HaveRequest{Manifest: hash, Data: data}, &have); err != nil || have.Have {
 			return err
 		}
 		var want []wire.Want
@@ -59,10 +59,10 @@ func (l *Link) Send(ctx context.Context, list files.Manifest, source func(path s
 			l.Progress()
 		}
 		// The list goes last: a server that has it has everything.
-		if err := st.Put(wire.BlobHead{Hash: hash, Size: int64(len(data))}); err != nil {
+		if err := st.Put(wire.BlobHead{Hash: hash, Size: int64(len(text))}); err != nil {
 			return err
 		}
-		if _, err := st.Write(data); err != nil {
+		if _, err := st.Write(text); err != nil {
 			return err
 		}
 		if err := st.Send(wire.BlobHead{}); err != nil {

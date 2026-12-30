@@ -250,15 +250,13 @@ func Size(dir string) (sum int64) {
 	return sum
 }
 
-// Link makes a tree of the files of the manifest without copying them: they are the files of the
-// store under other names, so nobody may write to them.
-func (s Store) Link(dir string, m Manifest) error {
+// Move makes a tree of the files of the manifest and takes them out of the store: big files are
+// not kept twice. Nobody is meant to write to them; Intact finds out when somebody did.
+func (s Store) Move(dir string, m Manifest) error {
 	if err := m.Check(); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
+	first := map[string]string{}
 	for _, f := range m {
 		p := filepath.Join(dir, f.Path)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -273,12 +271,34 @@ func (s Store) Link(dir string, m Manifest) error {
 		if !valid(f.Hash) {
 			return fmt.Errorf("bad hash of %q", f.Path)
 		}
-		if err := os.Chmod(s.path(f.Hash), 0o444|fs.FileMode(f.Mode)&0o111); err != nil {
+		var err error
+		if twin, ok := first[f.Hash]; ok {
+			err = Copy(twin, p)
+		} else {
+			err = os.Rename(s.path(f.Hash), p)
+			first[f.Hash] = p
+		}
+		if err != nil {
 			return err
 		}
-		if err := os.Link(s.path(f.Hash), p); err != nil {
+		t := time.Unix(0, f.Time)
+		if err := os.Chtimes(p, t, t); err != nil {
+			return err
+		}
+		if err := os.Chmod(p, 0o444|fs.FileMode(f.Mode)&0o111); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// Intact tells whether the files that Move put there are as they were.
+func (m Manifest) Intact(dir string) bool {
+	for _, f := range m {
+		st, err := os.Lstat(filepath.Join(dir, f.Path))
+		if err != nil || f.Link == "" && (st.Size() != f.Size || st.ModTime().UnixNano() != f.Time) {
+			return false
+		}
+	}
+	return true
 }

@@ -130,9 +130,7 @@ func (s *supervisor) carry(ctx context.Context) (outcome string, code int, err e
 	if err := s.slot.lay(s.home.blobs(), spec); err != nil {
 		return "", -1, err
 	}
-	if err := s.layData(); err != nil {
-		return "", -1, err
-	}
+	s.placeData()
 	defer s.tunnels.close()
 	if err := s.openTunnels(); err != nil {
 		return "", -1, err
