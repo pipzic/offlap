@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -10,12 +11,33 @@ import (
 	"time"
 )
 
-// The official images from a place that does not count who pulls how often, as Docker Hub does.
-const (
-	image    = "public.ecr.aws/docker/library/alpine:3"
-	twoSided = "public.ecr.aws/docker/library/alpine:3.22" // for two architectures
-	redis    = "public.ecr.aws/docker/library/redis:8-alpine"
-)
+// The official images are in two places, and each refuses an address that pulled too much.
+var places = []string{"public.ecr.aws/docker/library/", "docker.io/library/"}
+
+var image, twoSided, redis string
+
+func init() { from(places[0]) }
+
+func from(place string) {
+	image, redis = place+"alpine:3", place+"redis:8-alpine"
+	twoSided = place + "alpine:3.22" // for two architectures
+}
+
+// pullOnce brings the images before offlap needs them: it leaves alone what was there before it.
+var pullOnce = sync.OnceFunc(func() {
+	for _, place := range places {
+		from(place)
+		if pull(image) && pull(redis) {
+			return
+		}
+	}
+})
+
+func pull(name string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	return exec.Command("podman", "image", "exists", name).Run() == nil || exec.CommandContext(ctx, "podman", "pull", "-q", name).Run() == nil
+}
 
 // Every box of the stand-in for ssh is a server of its own, but all have the Podman of this machine,
 // and the end of a test removes the images it brought.
@@ -33,11 +55,7 @@ func newPodmanBox(t *testing.T) *box {
 	}
 	if !b.real {
 		podman.Lock()
-		for _, name := range []string{image, redis} { // what was there before offlap stays, so it is pulled once
-			if exec.Command("podman", "image", "exists", name).Run() != nil {
-				exec.Command("podman", "pull", "-q", name).Run()
-			}
-		}
+		pullOnce()
 		t.Cleanup(func() {
 			b.offlap("clean", "--all", "--yes")
 			podman.Unlock()
