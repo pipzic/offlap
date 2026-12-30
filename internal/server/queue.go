@@ -30,7 +30,7 @@ func fit(spec *wire.Spec) error {
 }
 
 func size(n int64) string {
-	if n < 1<<30 {
+	if n < 10<<30 { // exact enough to see what does not fit
 		return fmt.Sprintf("%d MB", n>>20)
 	}
 	return fmt.Sprintf("%.1f GB", float64(n)/(1<<30))
