@@ -18,9 +18,12 @@ offlap run -- pytest -q     # any command
 
 - One machine is taken by itself. With several offlap lists them and starts nothing: choose by
   system, architecture, free memory and tools, then say `--on NAME`.
-- Without `offlap.toml` run commands directly; `offlap init` writes a first one.
+- Without `offlap.toml` run commands directly. For more than one run let `offlap init` write a first
+  one; every setting with examples: `offlap help file`.
 - By default the tools of the machine are used. `--image IMAGE` or `--containerfile FILE` runs in a
   container. If something is missing there, prefer a container to changing the machine.
+- Install dependencies with `prepare`, into the project directory: in a container nothing else of it
+  stays. `python -m venv .venv && .venv/bin/pip install -q -r requirements.txt`, then `.venv/bin/pytest`.
 
 ## Long runs
 
@@ -44,6 +47,8 @@ offlap logs --grep 'FAILED|Error|panic' --context 5
 offlap logs --tail 200
 offlap logs --prepare       # when the environment was not made (code 122)
 ```
+
+These mean the last run of the project; for an earlier one take its name from `offlap list`.
 
 | Code | What to do |
 |------|------------|

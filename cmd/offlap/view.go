@@ -173,16 +173,16 @@ func (v *view) follow(ctx context.Context, l *client.Link, id string) (int, erro
 			printed <- err
 		}()
 	}
-	state, ahead, notes := "", "", 0
+	making, ahead, notes := false, "", 0
 	st, err := l.Watch(ctx, id, func(st *wire.Status) error {
 		if now := strings.Join(st.Ahead, ", "); st.State == wire.Queued && now != ahead {
 			ahead = now
 			say("%s waits for %s", id, now)
 		}
-		if st.State != state && st.State == wire.Preparing && st.Spec.InPodman() {
+		if st.Making && !making {
+			making = true
 			say("%s: preparing the environment", id)
 		}
-		state = st.State
 		for ; notes < len(st.Notes); notes++ {
 			say("note: %s", st.Notes[notes])
 		}

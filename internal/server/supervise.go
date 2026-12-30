@@ -111,6 +111,14 @@ func (s *supervisor) note(format string, a ...any) {
 	s.st.Notes = append(s.st.Notes, fmt.Sprintf(format, a...))
 }
 
+// making tells the caller that the environment is not ready from earlier.
+func (s *supervisor) making() {
+	if !s.st.Making && s.st.State == wire.Preparing {
+		s.st.Making = true
+		s.save()
+	}
+}
+
 // carry takes the run from the queue to its results. The code is -1 when the command did not run.
 func (s *supervisor) carry(ctx context.Context) (outcome string, code int, err error) {
 	spec := &s.st.Spec
@@ -169,6 +177,9 @@ func (s *supervisor) carry(ctx context.Context) (outcome string, code int, err e
 	code, err = s.do(ctx, j)
 	if err == nil && code != 0 && freeDisk(string(s.home)) < 2*minDisk {
 		s.note("the disk of the server is almost full, the command may have failed because of it")
+	}
+	if code == 127 && spec.InPodman() && spec.Prepare != "" {
+		s.note("in a container the command sees only what `prepare` put into the project directory, for example a .venv there")
 	}
 	if s.gone.Load() {
 		s.note("the laptop was away when the command asked for an address behind it, so some connections failed")

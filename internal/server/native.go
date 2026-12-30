@@ -52,6 +52,7 @@ func (n *native) prepare(ctx context.Context) (int, error) {
 	if err := n.slot.save(); err != nil {
 		return 0, err
 	}
+	n.making()
 	j := n.job([]string{"sh", "-c", spec.Prepare})
 	j.dir = n.slot.files()
 	j.log, j.unit, j.cpus = n.home.run(n.id, "prepare.log"), "offlap-"+n.id+"-prepare.scope", spec.CPUs

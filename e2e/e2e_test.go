@@ -197,6 +197,7 @@ func TestCommand(t *testing.T) {
 		t.Errorf("no explanation: %q", a.out)
 	}
 	b.want(119, "run")
+	b.want(119, "help", "no-such-word")
 	b.want(119, "run", "--memory", "lots", "--", "true")
 	b.want(119, "run", "--unknown", "--", "true")
 }

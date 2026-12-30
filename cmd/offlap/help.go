@@ -28,6 +28,7 @@ Commands
 
 RUN in a command is the name offlap prints at the start. Without it the last run of this project
 is meant. More about a command: offlap help run
+All settings of offlap.toml, with examples: offlap help file
 
 Exit codes: the one of your command, or
   119 wrong call           120 no connection, a started run goes on
@@ -55,7 +56,9 @@ Where
 What it gets
   --env NAME=VALUE     variable; --env NAME takes the value from the laptop
   --secret NAME        variable from the laptop whose value is never shown or stored
-  --prepare COMMAND    make the environment first; repeated only when its files change
+  --prepare COMMAND    make the environment first; repeated only when its files change. In a
+                       container only what it puts into the project directory stays for the
+                       command, for example: python -m venv .venv && .venv/bin/pip install pytest
   --tunnel NAME=ADDR   a way to an address the laptop can reach, like localhost:5432; the command
                        finds the place to connect to in the variable NAME
   --data NAME=PATH     a file or directory of the laptop outside the project, sent once; its place
@@ -85,6 +88,55 @@ How to wait
   --full               all output as it comes; usual for people
   --tail N             how many last lines --short shows (30)
   --json               the result as JSON
+`,
+	"file": `
+offlap.toml, in the root of the project. "offlap init" writes a first one; everything is optional.
+
+  image   = "python:3.14"               # run in a container of this image
+  prepare = "python -m venv .venv && .venv/bin/pip install -q -r requirements.txt"
+
+  [tasks.test]                          # offlap run test
+  run     = ".venv/bin/pytest -q"       # a line for the shell or a list: ["pytest", "-q"]
+  silence = "10m"
+
+  [tasks.build]                         # offlap run build
+  run     = "make package"
+  get     = ["dist/*"]                  # files to bring back
+
+What stands above the tasks is for every task and for commands without one. A task replaces what it
+names itself; env, build_args, tunnels and data are put together. A flag replaces both.
+
+Where it runs
+  image = "python:3.14"   containerfile = "Containerfile"   build_args = { NAME = "value" }
+  native = true           on the machine itself, when the lines above say otherwise
+  platform = "linux/arm64"   user = "1000"   dir = "backend"   name = "shop" (of the project)
+What it gets
+  prepare = "..."         in a container only what goes into the project directory stays
+  prepare_inputs = ["requirements*.txt"]    files that make prepare run again when they change
+  env = { NAME = "value" }   secrets = ["TOKEN"] (names of variables of the laptop)
+  include = ["*.gen"]   exclude = ["docs/"]   git = true
+What stays and comes back
+  keep = [".venv"]        paths of the project that stay on the server for the next run
+  cache = ["/root/.cache"]   directories of the container that stay between runs
+  tmpfs = ["/tmp"]        directories of the container in memory
+  get = ["dist/*"]
+Limits
+  memory = "4G"   cpus = 8   time = "30m"   silence = "10m"
+Around it
+  needs = ["DB"]          services that live as long as the run; the address is in the variable DB
+
+  [services.DB]
+  image   = "postgres:18"
+  port    = 5432
+  env     = { POSTGRES_PASSWORD = "test" }
+  ready   = "pg_isready -U postgres"    # without it: somebody listens on the port
+  # also: command = ["..."], tmpfs = ["/var/lib/postgresql"], memory = "1G"
+
+  [tasks.test.tunnels]
+  API = "localhost:8080"                # an address the laptop can reach; the place is in API
+
+  [tasks.test.data]
+  MODELS = "~/models"                   # files outside the project; the place is in MODELS
 `,
 	"wait": `
 offlap wait [RUN] [--wait 5m] [--short | --full] [--tail N] [--to DIR] [--overwrite] [--json]

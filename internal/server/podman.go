@@ -91,6 +91,7 @@ func (p *podman) step(ctx context.Context, args ...string) (int, error) {
 }
 
 func (p *podman) stage(ctx context.Context, j job) (int, error) {
+	p.making()
 	j.log, j.unit = p.home.run(p.supervisor.id, "prepare.log"), p.name()+"-prepare.scope"
 	if runtime.GOOS == "linux" { // on a Mac only services get here
 		j.memory = p.st.Spec.Memory

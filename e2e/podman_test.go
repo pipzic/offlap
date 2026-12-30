@@ -79,6 +79,9 @@ func TestContainerSecret(t *testing.T) {
 	}
 	b.want(127, "run", "--image", image, "--memory", "100M", "--secret", "TOKEN", "--", "no-such-command")
 	b.want(127, "run", "--image", image, "--memory", "100M", "--", "no-such-command")
+	if a := b.want(127, "run", "--image", image, "--memory", "100M", "--prepare", "cp /bin/true /usr/bin/made", "--", "made"); !strings.Contains(a.err, "into the project directory") {
+		t.Errorf("no word about what prepare keeps: %q", a.err)
+	}
 	b.ok("run", "--image", "tianon/true", "--memory", "100M", "--", "/true") // a short name, as Docker takes it
 	if a := b.ok("run", "--image", image, "--memory", "100M", "--tmpfs", "/tmp", "--", "sh", "-c", "df /tmp | tail -1; echo x > /tmp/f; ls -ld /tmp"); !strings.HasPrefix(a.out, "tmpfs") || !strings.Contains(a.out, "drwxrwxrwt") {
 		t.Errorf("%q", a.out)
@@ -114,7 +117,7 @@ get = ["made", "d"]
 `)
 	want := mark + "\nit\nprepared\n1234\n-rw-r--r--\n"
 	a := b.ok("run", "test")
-	if a.out != want || !strings.Contains(a.err, "building") {
+	if a.out != want || !strings.Contains(a.err, "building") || !strings.Contains(a.err, "preparing the environment") {
 		t.Errorf("first: %q\n%s", a.out, a.err)
 	}
 	if a := b.ok("run", "--user", "root", "--", "id", "-u"); a.out != "0\n" {
@@ -122,7 +125,7 @@ get = ["made", "d"]
 	}
 	b.write("other.txt", "not a part of the image")
 	a = b.ok("run", "test")
-	if a.out != want || strings.Contains(a.err, "building") {
+	if a.out != want || strings.Contains(a.err, "building") || strings.Contains(a.err, "preparing the environment") {
 		t.Errorf("the image was built again: %q\n%s", a.out, a.err)
 	}
 	b.write("needed.txt", mark+"-new")

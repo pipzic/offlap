@@ -255,6 +255,7 @@ type Status struct {
 	Message  string    `json:"message,omitempty"`
 	Notes    []string  `json:"notes,omitempty"` // what the caller should know though the run went on
 	Created  time.Time `json:"created"`
+	Making   bool      `json:"making,omitempty"`  // the preparation had something to do, it was not ready from earlier
 	Prepared time.Time `json:"prepared,omitzero"` // the preparation started
 	Started  time.Time `json:"started,omitzero"`  // the command started
 	Finished time.Time `json:"finished,omitzero"`

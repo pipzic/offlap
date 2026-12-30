@@ -75,6 +75,13 @@ func main() {
 		if len(args) > 1 {
 			about = args[1]
 		}
+		if about == "offlap.toml" {
+			about = "file"
+		}
+		if _, ok := help[about]; !ok {
+			say("there is no help about %q; see: offlap help", about)
+			os.Exit(exitUsage)
+		}
 		fmt.Print(helpText(about))
 		return
 	}

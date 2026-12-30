@@ -2,8 +2,12 @@ package main
 
 import (
 	"fmt"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/pipzic/offlap/internal/client"
 )
 
 func TestParseRun(t *testing.T) {
@@ -45,5 +49,17 @@ func TestTidy(t *testing.T) {
 	got := tidy("\x1b[31mred\x1b[0m\r\n 10%\r 50%\r100%\nlast")
 	if strings.Join(got, "|") != "red|100%|last" {
 		t.Errorf("%q", got)
+	}
+}
+
+// Every setting of the project file is in its help.
+func TestHelpFile(t *testing.T) {
+	for _, of := range []any{client.Settings{}, client.Service{}} {
+		for _, f := range reflect.VisibleFields(reflect.TypeOf(of)) {
+			name := f.Tag.Get("toml")
+			if !regexp.MustCompile(`\b` + name + `( *=|\])`).MatchString(help["file"]) {
+				t.Errorf("no word about %q", name)
+			}
+		}
 	}
 }

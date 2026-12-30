@@ -150,7 +150,7 @@ func cmdInit(_ context.Context, args []string) (int, error) {
 	if _, err := os.Lstat(path); err == nil {
 		return 0, plain(fmt.Errorf("%s is there already", path))
 	}
-	text := "# How to run this project on another machine: https://github.com/pipzic/offlap\n"
+	text := "# How to run this project on another machine: https://github.com/pipzic/offlap\n# All settings: offlap help file\n"
 	for _, file := range []string{"Containerfile", "Dockerfile"} {
 		if _, err := os.Stat(filepath.Join(p.Root, file)); err == nil {
 			text += fmt.Sprintf("# containerfile = %q   # run in the image of this file, with Podman\n", file)
