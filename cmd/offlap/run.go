@@ -110,7 +110,7 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 		extra = fmt.Sprintf(" (sent %s, %s)", count(r.sent.Files, "file"), size(r.sent.Bytes))
 	}
 	say("run %s on %s: %s%s", spec.ID, server.Name, spec.Name, extra)
-	v.project, v.tunnels, v.get = p, set.Tunnels, append([]string{}, spec.Get...)
+	v.project, v.tunnels, v.get, v.include = p, set.Tunnels, append([]string{}, spec.Get...), set.Include
 	return v.follow(ctx, r.Link, spec.ID)
 }
 
@@ -123,7 +123,7 @@ type started struct {
 
 // start sends what the run needs and hands it to the server.
 func start(ctx context.Context, p *client.Project, o options, set client.Settings, spec wire.Spec, secrets map[string]string) (*started, error) {
-	if err := agree(p); err != nil {
+	if err := agree(ctx, p); err != nil {
 		return nil, err
 	}
 	server, err := pick(o.last("on"))
@@ -155,6 +155,10 @@ func start(ctx context.Context, p *client.Project, o options, set client.Setting
 		l.Do(ctx, func(*wire.Session) error { return nil })
 		close(early)
 	}()
+	r := &started{Link: l}
+	try := 0
+send:
+	spec.Data = nil
 	for name, path := range set.Data {
 		d, err := sendData(ctx, l, name, path)
 		if err != nil {
@@ -162,9 +166,6 @@ func start(ctx context.Context, p *client.Project, o options, set client.Setting
 		}
 		spec.Data = append(spec.Data, d)
 	}
-	r := &started{Link: l}
-	try := 0
-send:
 	for ; ; try++ {
 		list, err := client.List(p.Root, set.Include, set.Exclude, set.Git)
 		if err != nil {
@@ -190,7 +191,7 @@ send:
 		}
 	}
 	// Written down first: whatever happens to this process, the run can be found.
-	note := client.Record{ID: spec.ID, Server: server.Name, Address: server.Address, Inside: server.Inside, Root: p.Root, Name: spec.Name, Created: time.Now(), Tunnels: set.Tunnels, Get: spec.Get}
+	note := client.Record{ID: spec.ID, Server: server.Name, Address: server.Address, Inside: server.Inside, Root: p.Root, Name: spec.Name, Created: time.Now(), Tunnels: set.Tunnels, Get: spec.Get, Include: set.Include}
 	if err := client.Remember(note); err != nil {
 		return nil, err
 	}
@@ -221,7 +222,7 @@ send:
 }
 
 // agree makes sure a person knows what the project file wants from the laptop.
-func agree(p *client.Project) error {
+func agree(ctx context.Context, p *client.Project) error {
 	if p.Allowed() {
 		return nil
 	}
@@ -232,8 +233,8 @@ func agree(p *client.Project) error {
 	if !client.Interactive() {
 		return plain(errors.New("nothing was started; to agree, once: offlap allow"))
 	}
-	if !confirm("agree?") {
-		return plain(errors.New("nothing was started"))
+	if yes, err := confirm(ctx, "agree?"); err != nil || !yes {
+		return either(err, plain(errors.New("nothing was started")))
 	}
 	return p.Allow()
 }

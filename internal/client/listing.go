@@ -353,8 +353,9 @@ func writeFile(path string, data []byte) error {
 }
 
 // Guarded tells which files in dir a result must not replace: those of the project and those that
-// look like secrets. In a directory the caller named only what git tracks belongs to a project.
-func Guarded(dir string, named bool) (func(path string) bool, error) {
+// look like secrets. included are patterns of files that git ignores and the project needs all the
+// same. In another directory, one the caller named, only what git tracks belongs to a project.
+func Guarded(dir string, named bool, included []string) (func(path string) bool, error) {
 	mine := map[string]bool{}
 	if st, err := os.Stat(dir); err == nil && st.IsDir() {
 		inside := true
@@ -375,5 +376,6 @@ func Guarded(dir string, named bool) (func(path string) bool, error) {
 			}
 		}
 	}
-	return func(p string) bool { return mine[strings.ToLower(p)] || looksSecret(p) }, nil
+	more := files.NewGlobs(included)
+	return func(p string) bool { return mine[strings.ToLower(p)] || looksSecret(p) || !named && more.Match(p) }, nil
 }

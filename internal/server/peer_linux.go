@@ -21,7 +21,10 @@ func ours(c net.Conn) bool {
 	}
 	data, _ := os.ReadFile("/proc/net/tcp")
 	for line := range strings.Lines(string(data)) {
-		if f := strings.Fields(line); len(f) > 7 && f[1] == address(from) && f[2] == address(to) {
+		if f := strings.Fields(line); len(f) > 9 && f[1] == address(from) && f[2] == address(to) {
+			if f[9] == "0" {
+				return false // closed already, and then the system does not know whose it was
+			}
 			uid, err := strconv.Atoi(f[7])
 			return err == nil && (uid == os.Getuid() || uid == 0)
 		}

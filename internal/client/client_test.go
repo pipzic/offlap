@@ -151,17 +151,17 @@ func TestGuarded(t *testing.T) {
 		}
 	}
 	for _, named := range []bool{false, true} {
-		f, err := Guarded(root, named)
+		f, err := Guarded(root, named, []string{"ignored"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		for p, want := range map[string]bool{"tracked": true, "Tracked": true, "new": !named, "ignored": false, "fresh": false, "x/.env": true} {
+		for p, want := range map[string]bool{"tracked": true, "Tracked": true, "new": !named, "ignored": !named, "fresh": false, "x/.env": true} {
 			if f(p) != want {
 				t.Errorf("named %v, %s: %v", named, p, !want)
 			}
 		}
 	}
-	if f, err := Guarded(filepath.Join(root, "no", "such"), true); err != nil || f("tracked") {
+	if f, err := Guarded(filepath.Join(root, "no", "such"), true, nil); err != nil || f("tracked") {
 		t.Error("a directory that is not there: ", err)
 	}
 }

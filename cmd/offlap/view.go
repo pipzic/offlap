@@ -27,6 +27,7 @@ type view struct {
 	project     *client.Project
 	tunnels     map[string]string
 	get         []string
+	include     []string
 }
 
 // recall finds what this laptop remembers of a run. A run of another laptop belongs to the project
@@ -34,11 +35,13 @@ type view struct {
 func (v *view) recall(id string) {
 	r := client.Known(id)
 	if r == nil {
-		v.project, _ = here()
+		if v.project, _ = here(); v.project != nil {
+			v.include = v.project.Settings.Include
+		}
 		return
 	}
 	v.project, _ = client.FindProject(r.Root)
-	v.tunnels, v.get = r.Tunnels, append([]string{}, r.Get...)
+	v.tunnels, v.get, v.include = r.Tunnels, append([]string{}, r.Get...), r.Include
 }
 
 // agent tells that an AI agent called: it needs the end of the output, not all of it.
@@ -317,6 +320,16 @@ func (v *view) target() string {
 	return v.to
 }
 
+// home tells whether the results go into the project itself.
+func (v *view) home() bool {
+	if v.to == "" || v.project == nil {
+		return v.to == ""
+	}
+	a, err := os.Stat(v.to)
+	b, err2 := os.Stat(v.project.Root)
+	return err == nil && err2 == nil && os.SameFile(a, b)
+}
+
 func (v *view) fetch(ctx context.Context, l *client.Link, st *wire.Status) ([]client.Fetched, error) {
 	if v.target() == "" {
 		var left []client.Fetched
@@ -328,7 +341,7 @@ func (v *view) fetch(ctx context.Context, l *client.Link, st *wire.Status) ([]cl
 	take := client.Take{Get: v.get}
 	if !v.overwrite {
 		var err error
-		if take.Guarded, err = client.Guarded(v.target(), v.to != ""); err != nil {
+		if take.Guarded, err = client.Guarded(v.target(), !v.home(), v.include); err != nil {
 			return nil, err
 		}
 	}

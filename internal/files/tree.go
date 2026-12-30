@@ -336,24 +336,13 @@ func (s Store) Move(dir string, m Manifest, needed map[string]bool) error {
 	return nil
 }
 
-// Intact tells whether the tree that Move made is as it was, with nothing more in it.
+// Intact tells whether the files that Move put there are as they were. A tool may leave files of
+// its own beside them.
 func (m Manifest) Intact(dir string) bool {
-	want := make(map[string]wire.File, len(m))
 	for _, f := range m {
-		want[f.Path] = f
+		if !same(filepath.Join(dir, f.Path), f) {
+			return false
+		}
 	}
-	n := 0
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
-		rel, _ := filepath.Rel(dir, p)
-		f, ok := want[rel]
-		if !ok || !same(p, f) {
-			return fs.ErrInvalid
-		}
-		n++
-		return nil
-	})
-	return err == nil && n == len(m)
+	return true
 }

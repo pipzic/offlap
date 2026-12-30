@@ -109,6 +109,9 @@ get = ["made", "d"]
 	if a.out != want || !strings.Contains(a.err, "building") {
 		t.Errorf("first: %q\n%s", a.out, a.err)
 	}
+	if a := b.ok("run", "--user", "root", "--", "id", "-u"); a.out != "0\n" {
+		t.Errorf("--user root: %q", a.out)
+	}
 	b.write("other.txt", "not a part of the image")
 	a = b.ok("run", "test")
 	if a.out != want || strings.Contains(a.err, "building") {

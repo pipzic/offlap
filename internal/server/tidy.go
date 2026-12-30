@@ -165,7 +165,9 @@ func (h Home) clean(r wire.CleanRequest) (*wire.CleanReply, error) {
 		}
 		return nil, wire.Errorf(wire.KindBusy, "runs are still going: %s; wait for them or stop them first", strings.Join(ids, ", "))
 	}
-	h.bury()
+	if !r.DryRun {
+		h.bury()
+	}
 	reply := &wire.CleanReply{}
 	var failed error
 	drop := func(what, p string) {

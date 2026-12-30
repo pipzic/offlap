@@ -235,6 +235,9 @@ func cmdLogs(ctx context.Context, args []string) (int, error) {
 	if q.Grep != "" && q.Follow {
 		return 0, usagef("--grep looks through the output there is, --follow waits for more: choose one")
 	}
+	if q.Grep != "" && o.on("from") {
+		return 0, usagef("--grep looks through the whole output, --from has no place there")
+	}
 	limited := agent() && q.Tail == 0 && !o.on("all") && !o.on("from") && !q.Follow
 	if limited {
 		q.Tail = agentLines
@@ -600,8 +603,8 @@ func cmdClean(ctx context.Context, args []string) (int, error) {
 		if !client.Interactive() {
 			return 0, plain(errors.New("nothing is removed yet; to remove it, repeat with --yes"))
 		}
-		if !confirm("remove this from " + s.Name + "?") {
-			return 0, plain(errors.New("nothing is removed"))
+		if yes, err := confirm(ctx, "remove this from "+s.Name+"?"); err != nil || !yes {
+			return 0, either(err, plain(errors.New("nothing is removed")))
 		}
 	}
 	q.DryRun = false

@@ -46,6 +46,7 @@ func Supervise(h Home, id string) error {
 		return err
 	}
 	defer l.Close()
+	os.Remove(h.run(id, "buried")) // it was only slow to come
 	s := &supervisor{home: h, id: id, places: map[string]string{}}
 	if err := json.NewDecoder(os.Stdin).Decode(&s.secrets); err != nil {
 		return err
@@ -128,6 +129,7 @@ func (s *supervisor) carry(ctx context.Context) (outcome string, code int, err e
 	if s.slot, err = s.home.take(spec.Project); err != nil {
 		return "", -1, err
 	}
+	s.home.bury() // the one who had the directory before may have been killed a moment ago
 	if err := s.slot.lay(s.home, spec); err != nil {
 		return "", -1, err
 	}
@@ -320,6 +322,9 @@ func (s *slot) lay(h Home, spec *wire.Spec) error {
 		if err := store.Layout(s.files(), m, nil, nil); err != nil {
 			return err
 		}
+	}
+	if err := os.MkdirAll(filepath.Join(s.files(), spec.Dir), 0o755); err != nil { // git ignores all in it
+		return err
 	}
 	if spec.Git {
 		// The settings of the repository stay on the laptop: they can hold a password.

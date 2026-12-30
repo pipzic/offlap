@@ -163,6 +163,7 @@ type Record struct {
 	// Where the tunnels of the run lead. The server is not asked: it must not choose what to open here.
 	Tunnels map[string]string `json:"tunnels,omitempty"`
 	Get     []string          `json:"get,omitempty"`     // results that were asked for
+	Include []string          `json:"include,omitempty"` // files of the project that git ignores
 	Refused bool              `json:"refused,omitempty"` // the server did not take it
 }
 

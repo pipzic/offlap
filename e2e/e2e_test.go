@@ -393,8 +393,12 @@ func TestStop(t *testing.T) {
 
 func TestDaemon(t *testing.T) {
 	b := newBox(t)
+	if runtime.GOOS == "linux" || b.real {
+		// A program that left its parent and ended is not there for those who look.
+		b.ok("run", "--time", "20s", "--", "sh", "-c", "(sleep 1 & echo $! > pid); while kill -0 $(cat pid) 2>/dev/null; do sleep 0.2; done")
+	}
 	if b.real {
-		t.Skip("needs a program that is only here")
+		return
 	}
 	name := fmt.Sprint("daemon", time.Now().UnixNano())
 	b.ok("run", "--", fake, "leave", name)
@@ -423,10 +427,56 @@ func TestResults(t *testing.T) {
 	if b.read("src.txt") != "theirs\n" {
 		t.Error("get --overwrite")
 	}
+	b.write(".gitignore", "local.db\n")
+	b.write("local.db", "the only copy")
+	b.write("fresh.txt", "not added yet")
+	b.ok("run", "--include", "local.db", "--get", "*.db", "--get", "fresh.txt", "--to", ".", "--", "sh", "-c", "echo x > local.db; echo x > fresh.txt")
+	if got := b.read("local.db") + b.read("fresh.txt"); got != "the only copynot added yet" {
+		t.Errorf("replaced: %q", got)
+	}
 	// Whatever the command made, git of the laptop stays as it is.
 	a = b.ok("run", "--get", "**", "--", "sh", "-c", "mkdir -p .git/hooks deep/.GIT; echo x > .git/hooks/post-checkout; echo x > deep/.GIT/config; echo x > plain")
 	if b.read("plain") != "x\n" || b.read(".git/hooks/post-checkout")+b.read("deep/.GIT/config") != "" || !strings.Contains(a.err, "into .git") {
 		t.Errorf("results in .git: %s", a.err)
+	}
+}
+
+// What a server answers may be wrong or worse; the laptop has its own opinion.
+func TestBadServer(t *testing.T) {
+	b := newBox(t)
+	if b.real {
+		t.Skip("changes files of the server")
+	}
+	b.write("src/main.go", "my work\n")
+	b.sh("ln -s src other && git add -A")
+	id := strings.TrimSpace(b.ok("run", "-d", "--get", "dist/*", "--get", "other/*", "--", "sh", "-c", "mkdir dist; echo x > dist/x").out)
+	b.want(0, "wait", id, "--to", "../first")
+	status := filepath.Join(b.server, "runs", id, "status.json")
+	data, _ := os.ReadFile(status)
+	try := func(results string) answer {
+		var st map[string]any
+		json.Unmarshal(data, &st)
+		var r any
+		if err := json.Unmarshal([]byte(results), &r); err != nil {
+			t.Fatal(err)
+		}
+		st["results"] = r
+		changed, _ := json.Marshal(st)
+		os.WriteFile(status, changed, 0o600)
+		return b.offlap("get", id)
+	}
+	file := `, "m": 493, "s": 2, "t": 1, "h": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"}]`
+	if a := try(`[{"p": "dist/a", "l": "../.git"}, {"p": "dist/a/hooks/post-checkout"` + file); !strings.Contains(a.err, "into .git") || b.read(".git/hooks/post-checkout") != "" {
+		t.Errorf("a link into .git: %s", a.err)
+	}
+	if a := try(`[{"p": "dist/../src/main.go"` + file); a.code != 125 || !strings.Contains(a.err, "bad path") {
+		t.Errorf("code %d: %s", a.code, a.err)
+	}
+	if a := try(`[{"p": "other/main.go"` + file); !strings.Contains(a.err, "not written: other/main.go") {
+		t.Errorf("through a link: %s", a.err)
+	}
+	if b.read("src/main.go") != "my work\n" {
+		t.Error("a file of the project was replaced")
 	}
 }
 
@@ -446,6 +496,19 @@ func TestInterrupted(t *testing.T) {
 	if c.ProcessState.ExitCode() != 130 || !strings.Contains(errs.String(), "interrupted") {
 		t.Errorf("code %d: %s", c.ProcessState.ExitCode(), errs.String())
 	}
+}
+
+func TestLogs(t *testing.T) {
+	b := newBox(t)
+	b.ok("run", "--", "sh", "-c", "for i in 1 2 3 4 5; do echo line $i; done")
+	if a := b.ok("logs", "--tail", "2", "--from", "0"); a.out != "line 4\nline 5\n" || !strings.Contains(a.err, "--from 35") {
+		t.Errorf("%q %q", a.out, a.err)
+	}
+	if a := b.ok("logs", "--from", "28"); a.out != "line 5\n" || !strings.Contains(a.err, "--from 35") {
+		t.Errorf("%q %q", a.out, a.err)
+	}
+	b.want(119, "logs", "--grep", "x", "--follow")
+	b.want(1, "logs", "--grep", "nothing like it")
 }
 
 func TestPrepare(t *testing.T) {
@@ -566,6 +629,41 @@ func TestLost(t *testing.T) {
 	}
 	if out, _ := exec.Command("sh", "-c", "ps -axww -o args | grep '[e]cho lost'").Output(); len(out) > 0 {
 		t.Errorf("left: %s", out)
+	}
+}
+
+// The next one in the queue does not work beside the command of a supervisor that was killed.
+func TestQueuedLost(t *testing.T) {
+	b := newBox(t)
+	if b.real {
+		t.Skip("kills the supervisor")
+	}
+	first := strings.TrimSpace(b.ok("run", "-d", "--", "sh", "-c", "echo up; while :; do echo first >> made; sleep 0.2; done").out)
+	b.until("the run works", func() bool { return strings.Contains(b.ok("logs", first).out, "up") })
+	var all []struct{ Can struct{ Memory int64 } }
+	json.Unmarshal([]byte(b.ok("server", "list", "--json").out), &all)
+	next := strings.TrimSpace(b.ok("run", "-d", "--memory", fmt.Sprintf("%dM", all[0].Can.Memory*6/10>>20), "--", "sh", "-c", "sleep 1; ls").out)
+	if s := b.json(0, "show", next, "--json"); s.State != "queued" {
+		t.Fatalf("%+v", s)
+	}
+	exec.Command("pkill", "-KILL", "-f", "supervise "+first).Run()
+	if a := b.ok("wait", next); strings.Contains(a.out, "made") {
+		t.Errorf("both work in one directory: %s", a.out)
+	}
+	if out, _ := exec.Command("sh", "-c", "ps -axww -o args | grep '[e]cho first'").Output(); len(out) > 0 {
+		t.Errorf("left: %s", out)
+	}
+}
+
+// A directory whose files git ignores is on the laptop only, but a command may be called there.
+func TestIgnoredDirectory(t *testing.T) {
+	b := newBox(t)
+	b.write(".gitignore", "build/\n")
+	b.write("build/x", "")
+	c := b.command("run", "--", "sh", "-c", "basename $(pwd)")
+	c.Dir = filepath.Join(b.dir, "build")
+	if out, err := c.Output(); string(out) != "build\n" {
+		t.Errorf("%q %v", out, err)
 	}
 }
 

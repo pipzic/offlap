@@ -171,8 +171,13 @@ func TestMove(t *testing.T) {
 	if s.Has(m[0].Hash) || !s.Has(m[3].Hash) || !m.Intact(dir) {
 		t.Errorf("store %v %v, intact %v", s.Has(m[0].Hash), s.Has(m[3].Hash), m.Intact(dir))
 	}
-	os.WriteFile(filepath.Join(dir, "more"), nil, 0o600)
+	os.WriteFile(filepath.Join(dir, "lock"), nil, 0o600)
+	if !m.Intact(dir) {
+		t.Error("a file of a tool beside the data spoils them")
+	}
+	os.Chmod(filepath.Join(dir, "a"), 0o600)
+	os.WriteFile(filepath.Join(dir, "a"), []byte("b"), 0o600)
 	if m.Intact(dir) {
-		t.Error("a file more was not seen")
+		t.Error("a change was not seen")
 	}
 }

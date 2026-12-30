@@ -152,8 +152,9 @@ file asks for something else, offlap asks again.
 ### Results
 
 `get` names what comes back, into the project or into the directory of `--to`. Without `--overwrite`
-your own files stay as they are: what git tracks or would add, and what looks like a secret. offlap
-says what it did not write and why. Nothing is ever written into `.git`.
+your own files stay as they are: what git tracks or would add, what `include` names, and what looks
+like a secret. In a directory of `--to` that is not the project, only what git tracks there and what
+looks like a secret. offlap says what it did not write and why. Nothing is ever written into `.git`.
 
 ### Limits and the queue
 

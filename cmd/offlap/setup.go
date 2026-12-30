@@ -123,8 +123,8 @@ func cmdSetup(ctx context.Context, args []string) (int, error) {
 		if !client.Interactive() {
 			return 0, plain(errors.New("nothing is changed yet; to run them, repeat with --yes"))
 		}
-		if !confirm("run them?") {
-			return 0, plain(errors.New("nothing is changed"))
+		if yes, err := confirm(ctx, "run them?"); err != nil || !yes {
+			return 0, either(err, plain(errors.New("nothing is changed")))
 		}
 	}
 	for _, root := range []bool{true, false} {
@@ -144,9 +144,25 @@ func cmdSetup(ctx context.Context, args []string) (int, error) {
 }
 
 // confirm asks a person; anything but yes means no.
-func confirm(question string) bool {
+func confirm(ctx context.Context, question string) (bool, error) {
 	fmt.Fprintf(os.Stderr, "offlap: %s [y/N] ", question)
-	answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	answer = strings.ToLower(strings.TrimSpace(answer))
-	return answer == "y" || answer == "yes"
+	answers := make(chan string, 1)
+	go func() {
+		answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+		answers <- strings.ToLower(strings.TrimSpace(answer))
+	}()
+	select {
+	case answer := <-answers:
+		return answer == "y" || answer == "yes", nil
+	case <-ctx.Done():
+		fmt.Fprintln(os.Stderr)
+		return false, ctx.Err()
+	}
+}
+
+func either(a, b error) error {
+	if a != nil {
+		return a
+	}
+	return b
 }

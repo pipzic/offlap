@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,6 +131,27 @@ func ofGit(p string) bool {
 	return false
 }
 
+// leads tells where a path leads when there are links among its directories. The rules for results
+// are about that place too.
+func leads(dir, p string) (string, error) {
+	base, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	parent, rest := filepath.Dir(p), filepath.Base(p)
+	for {
+		at, err := filepath.EvalSymlinks(filepath.Join(base, parent))
+		if err == nil {
+			rel, err := filepath.Rel(base, at)
+			return filepath.Join(rel, rest), err
+		}
+		if !errors.Is(err, fs.ErrNotExist) || parent == "." {
+			return "", err
+		}
+		parent, rest = filepath.Dir(parent), filepath.Join(filepath.Base(parent), rest)
+	}
+}
+
 // Fetch writes the results of a run into dir.
 func (l *Link) Fetch(ctx context.Context, id, dir string, results []wire.File, take Take) ([]Fetched, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -144,7 +166,14 @@ func (l *Link) Fetch(ctx context.Context, id, dir string, results []wire.File, t
 	var all []Fetched
 	for _, f := range results {
 		got := Fetched{Path: f.Path, Size: f.Size, Hash: f.Hash}
-		if ofGit(f.Path) {
+		if !filepath.IsLocal(f.Path) || filepath.Clean(f.Path) != f.Path {
+			return all, fmt.Errorf("the server gave the bad path %q", f.Path)
+		}
+		at, err := leads(dir, f.Path)
+		if err != nil {
+			return all, err
+		}
+		if ofGit(f.Path) || ofGit(at) {
 			got.Left = "nothing is written into .git"
 			all = append(all, got)
 			continue
@@ -159,7 +188,7 @@ func (l *Link) Fetch(ctx context.Context, id, dir string, results []wire.File, t
 				all = append(all, got)
 				continue
 			}
-			if take.Guarded != nil && take.Guarded(f.Path) {
+			if take.Guarded != nil && (take.Guarded(f.Path) || take.Guarded(at)) {
 				got.Left = "it is a file of the project; use --overwrite or --to"
 				all = append(all, got)
 				continue
@@ -231,6 +260,7 @@ func (l *Link) Follow(ctx context.Context, q wire.LogsRequest, out io.Writer) (i
 	if q.Grep != "" || q.Tail > 0 && !q.Follow {
 		// A repeated answer begins from its start, so only a whole one is shown.
 		var whole bytes.Buffer
+		var from wire.LogsReply
 		err := l.Do(ctx, func(s *wire.Session) error {
 			whole.Reset()
 			st, err := s.Open(wire.Logs, q)
@@ -238,16 +268,17 @@ func (l *Link) Follow(ctx context.Context, q wire.LogsRequest, out io.Writer) (i
 				return err
 			}
 			defer st.Close()
-			if err := st.Result(nil); err != nil {
+			if err := st.Result(&from); err != nil {
 				return err
 			}
 			_, err = whole.ReadFrom(st)
 			return err
 		})
+		n := int64(0)
 		if err == nil {
-			_, err = whole.WriteTo(out)
+			n, err = whole.WriteTo(out)
 		}
-		return 0, err
+		return from.At + n, err
 	}
 	err := l.Do(ctx, func(s *wire.Session) error {
 		st, err := s.Open(wire.Logs, q)

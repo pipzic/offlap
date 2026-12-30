@@ -127,7 +127,7 @@ func (h Home) needed(more ...string) map[string]bool {
 func (h Home) alive(id string) bool {
 	f, err := lock(h.run(id, "lock"), syscall.LOCK_SH|syscall.LOCK_NB)
 	if err != nil {
-		return errors.Is(err, syscall.EWOULDBLOCK)
+		return !errors.Is(err, fs.ErrNotExist) // when in doubt it works: what is lost gets killed
 	}
 	f.Close()
 	return false
@@ -173,8 +173,16 @@ func (h Home) load(id string) (*wire.Status, error) {
 			st.LastOutput = log.ModTime()
 		}
 	}
-	// A supervisor takes its lock right after the status appears.
-	if st.State != wire.Done && !alive && time.Since(st.Created) > 10*time.Second {
+	if st.State != wire.Done && !alive && time.Since(st.Created) < 10*time.Second {
+		// A supervisor takes its lock right after the status appears, so a young run may only be on
+		// its way. Once it left the queue it had the lock; look again whether that is so.
+		if alive = st.State == wire.Queued || h.alive(id); !alive {
+			if err := readJSON(h.run(id, "status.json"), &st); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if st.State != wire.Done && !alive {
 		st.Message = "the server was restarted or the supervisor of the run was killed (it was " + st.State + ")"
 		st.State, st.Outcome = wire.Done, wire.Lost
 		if st.Finished = st.LastOutput; st.Finished.IsZero() {

@@ -20,6 +20,7 @@ type tree struct {
 	root  int
 	apart *apart // nil: everything it loses comes back to its root
 	seen  map[int]string
+	ended map[int]string // children nobody has taken note of yet
 }
 
 // apart are children of the supervisor that do not belong to the command: services and the
@@ -63,18 +64,35 @@ func (t *tree) list() (found []proc, memory int64) {
 		}
 	}
 	for _, p := range all {
-		if in[p.pid] && p.dead && p.ppid == self && p.pid != t.root && t.seen[p.pid] == p.start && p.pgid != syscall.Getpgrp() {
-			// A program that left its parent is ours now. Until somebody takes note of its end, it
-			// looks alive to those who wait for it.
-			syscall.Wait4(p.pid, nil, syscall.WNOHANG, nil)
-		}
 		if in[p.pid] && !p.dead && p.pid != self {
 			t.seen[p.pid] = p.start
 			found = append(found, p)
 			memory += used(p)
 		}
 	}
+	t.reap(all)
 	return found, memory
+}
+
+// reap takes note of the ends of programs that left their parents and became ours: until then they
+// look alive to those who wait for them. Our own children have somebody who waits for them, so
+// those are never found dead twice.
+func (t *tree) reap(all []proc) {
+	if !adopts || t.apart == nil {
+		return
+	}
+	now := map[int]string{}
+	for _, p := range all {
+		if !p.dead || p.ppid != os.Getpid() || p.pid == t.root || t.apart.has(p.pid) {
+			continue
+		}
+		if t.ended[p.pid] == p.start {
+			syscall.Wait4(p.pid, nil, syscall.WNOHANG, nil)
+		} else {
+			now[p.pid] = p.start
+		}
+	}
+	t.ended = now
 }
 
 func (t *tree) join(more []proc) {

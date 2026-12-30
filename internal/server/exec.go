@@ -59,7 +59,7 @@ type launch struct {
 	Argv []string `json:"argv"`
 	Dir  string   `json:"dir"`
 	Stay bool     `json:"stay,omitempty"` // the helper stays above the command and takes in what it loses
-	Mark string   `json:"mark"`           // file that tells that systemd did its part
+	Mark string   `json:"mark"`           // file that tells that the command is about to start
 }
 
 func fail(code int, format string, a ...any) {
@@ -74,10 +74,10 @@ func Exec(path string) {
 		fail(125, "%v", err)
 	}
 	killTogether()
-	os.WriteFile(l.Mark, nil, 0o600)
 	if err := os.Chdir(l.Dir); err != nil {
 		fail(125, "%v", err)
 	}
+	os.WriteFile(l.Mark, nil, 0o600)
 	os.Setenv("PWD", l.Dir)
 	if l.Stay {
 		adopt()
@@ -259,6 +259,7 @@ func (s *supervisor) watch(ctx context.Context, j job, pid int, sc *scope, t *tr
 		var used int64
 		if sc != nil {
 			used = sc.memory()
+			t.reap(processes())
 		} else {
 			_, used = t.list()
 			if j.memory > 0 && used > j.memory {

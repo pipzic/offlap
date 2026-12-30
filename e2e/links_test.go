@@ -69,7 +69,7 @@ func TestData(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "blobs/x"), []byte(mark), 0o644)
 	os.WriteFile(filepath.Join(dir, "token"), []byte("hidden"), 0o644)
 	os.Symlink("blobs/x", filepath.Join(dir, "model"))
-	line := `cat "$MODELS/model"; [ -e "$MODELS/token" ] && echo token; (echo x >> "$MODELS/blobs/x") 2>/dev/null; true`
+	line := `cat "$MODELS/model"; [ -e "$MODELS/token" ] && echo token; (echo x >> "$MODELS/blobs/x") 2>/dev/null; touch "$MODELS/lock"`
 	for i := range 2 {
 		a := b.ok("run", "--data", "MODELS="+dir, "--", "sh", "-c", line)
 		if a.out != mark {

@@ -77,13 +77,13 @@ func cmdShell(ctx context.Context, args []string) (int, error) {
 	time.Sleep(300 * time.Millisecond) // the command is only starting
 	err = r.Server.Attach(ctx, spec.ID)
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() != 255 {
-		return 0, nil // the shell ended with the code of its last command, which means nothing
+	switch {
+	case err == nil || ctx.Err() != nil:
+		return 0, nil
+	case errors.As(err, &exit) && exit.ExitCode() != 255: // the helper has said why
+		return 0, errors.New("the shell did not open")
 	}
-	if err != nil && ctx.Err() == nil {
-		return 0, fmt.Errorf("%w: the shell ended: %v", client.ErrConnect, err)
-	}
-	return 0, nil
+	return 0, fmt.Errorf("%w: the shell ended: %v", client.ErrConnect, err)
 }
 
 // kinds are projects `init` knows by a file in their root.

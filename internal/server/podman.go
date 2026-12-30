@@ -376,6 +376,8 @@ func (p *podman) container(name, dir string, argv []string) job {
 	if p.user != "" {
 		uid, gid, _ := strings.Cut(p.user, ":")
 		args = append(args, "--userns", "keep-id:uid="+uid+",gid="+gid, "--user", p.user)
+	} else if spec.User != "" {
+		args = append(args, "--user", spec.User)
 	}
 	for _, c := range spec.Cache {
 		from := p.home.path("cache", spec.Project, strings.ReplaceAll(strings.Trim(c, "/"), "/", "_"))
