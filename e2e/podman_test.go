@@ -105,6 +105,9 @@ func TestContainerLimits(t *testing.T) {
 	if r.Outcome != "memory" || len(r.Tail) != 1 {
 		t.Errorf("memory: %+v", r)
 	}
+	if out, _ := b.onServer("podman ps -a --format {{.Names}}"); strings.Contains(out, r.ID) {
+		t.Errorf("memory ran out and a container is left: %s", out)
+	}
 	r = b.json(123, in("--memory", "100M", "--time", "2s", "--", "sh", "-c", "trap '' TERM; while :; do echo x; sleep 0.5; done")...)
 	if r.Outcome != "time" {
 		t.Errorf("time: %+v", r)
@@ -119,6 +122,22 @@ func TestContainerLimits(t *testing.T) {
 	if out, _ := b.onServer("podman ps -a --format {{.Names}}"); strings.Contains(out, id) {
 		t.Errorf("a container is left: %s", out)
 	}
+}
+
+// A container without its supervisor goes when the next run ends.
+func TestContainerLeft(t *testing.T) {
+	b := newPodmanBox(t)
+	id := strings.TrimSpace(b.ok("run", "-d", "--image", image, "--", "sh", "-c", "echo up; sleep 600").out)
+	b.until("the run works", func() bool { return strings.Contains(b.ok("logs", id).out, "up") })
+	if out, err := b.onServer("pkill -KILL -f '[s]upervise " + id + "'"); err != nil {
+		t.Skip("cannot kill the supervisor: ", out, err)
+	}
+	b.until("the run is lost", func() bool { return b.json(0, "show", id, "--json").Outcome == "lost" })
+	b.ok("run", "--image", image, "--", "true")
+	b.until("the container is gone", func() bool {
+		out, _ := b.onServer("podman ps -a --format {{.Names}}")
+		return !strings.Contains(out, id)
+	})
 }
 
 func TestOtherArchitecture(t *testing.T) {

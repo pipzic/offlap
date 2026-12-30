@@ -43,6 +43,32 @@ func podmanOut(args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// discard removes containers. When memory ran out, the process Podman watches a container with died
+// too; then Podman fails once, writes down that the container is over and removes it next time.
+func discard(names ...string) {
+	for range 3 {
+		if _, err := podmanOut(append([]string{"rm", "-f", "-i", "-t", "0"}, names...)...); err == nil {
+			return
+		}
+	}
+}
+
+// labels are the marks of a container: its run and the home of offlap it belongs to.
+func (h Home) labels(id string) []string {
+	return []string{"--label", "offlap=" + id, "--label", "offlap.home=" + string(h)}
+}
+
+// leftovers finds containers whose runs are over: the supervisor was killed and removed nothing.
+func (h Home) leftovers() (names []string) {
+	for line := range strings.Lines(output("podman", "ps", "-a", "--filter", "label=offlap.home="+string(h), "--format", `{{index .Labels "offlap"}} {{.Names}}`)) {
+		id, name, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if st, err := h.load(id); name != "" && (err != nil || st.State == wire.Done) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // step runs one podman command of the preparation with its output in prepare.log.
 func (p *podman) step(ctx context.Context, args ...string) (int, error) {
 	j := job{argv: append([]string{"podman", "--log-level=error"}, args...), env: p.login, dir: "/", cpus: p.st.Spec.CPUs}
@@ -98,7 +124,7 @@ func (p *podman) prepare(ctx context.Context) (int, error) {
 	}
 	args, env := p.arguments(p.name()+"-prepare", "", []string{"sh", "-c", spec.Prepare})
 	name := p.name() + "-prepare"
-	defer podmanOut("rm", "-f", "-t", "0", name)
+	defer discard(name)
 	code, err := p.stage(ctx, job{argv: args, env: env, dir: "/", cpus: spec.CPUs, kill: stopper(name)})
 	if err == nil && code == 0 {
 		p.slot.state.Prepared = mark
@@ -304,10 +330,11 @@ func (p *podman) whose() (string, error) {
 // arguments makes the command line of `podman run` and the environment for it.
 func (p *podman) arguments(name, dir string, argv []string) (args, env []string) {
 	spec := &p.st.Spec
-	args = []string{"podman", "--log-level=error", "run", "--name", name, "--label", "offlap=" + p.supervisor.id,
+	args = append([]string{"podman", "--log-level=error", "run", "--name", name}, p.home.labels(p.supervisor.id)...)
+	args = append(args,
 		"--entrypoint", "", "--security-opt", "label=disable", "--pull", "never",
 		"--cgroups=disabled", // the scope around podman holds the limits
-		"-v", p.slot.files() + ":" + workdir, "-w", filepath.Join(workdir, dir)}
+		"-v", p.slot.files()+":"+workdir, "-w", filepath.Join(workdir, dir))
 	if p.net != "" {
 		args = append(args, "--network", "container:"+p.net)
 	} else {
@@ -381,6 +408,6 @@ func (p *podman) command(argv []string) job {
 func (p *podman) files() (string, error) { return p.slot.files(), nil }
 
 func (p *podman) close() {
-	podmanOut("rm", "-f", "-t", "0", p.name())
+	discard(p.name())
 	p.stop()
 }

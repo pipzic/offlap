@@ -219,8 +219,8 @@ func (p *podman) service(ctx context.Context, sv *wire.Service, inside bool) err
 		return or2(err, fail("the image %s did not come", sv.Image))
 	}
 	name := p.name() + "-" + sv.Name
-	args := []string{"podman", "--log-level=error", "run", "--rm", "--name", name, "--label", "offlap=" + p.supervisor.id,
-		"--security-opt", "label=disable", "--pull", "never"}
+	args := append([]string{"podman", "--log-level=error", "run", "--rm", "--name", name}, p.home.labels(p.supervisor.id)...)
+	args = append(args, "--security-opt", "label=disable", "--pull", "never")
 	j := job{dir: "/", env: p.login, beside: true, unit: name + ".scope",
 		log: p.home.run(p.supervisor.id, "service-"+sv.Name+".log")}
 	if runtime.GOOS == "linux" {
@@ -245,7 +245,7 @@ func (p *podman) service(ctx context.Context, sv *wire.Service, inside bool) err
 	}
 	args = append(append(args, image), sv.Command...)
 
-	j.argv, j.kill = args, func(time.Duration) { podmanOut("rm", "-f", "-t", "2", name) }
+	j.argv, j.kill = args, func(time.Duration) { discard(name) }
 	life, stop := context.WithCancel(context.Background())
 	ended := make(chan string, 1)
 	go func() {

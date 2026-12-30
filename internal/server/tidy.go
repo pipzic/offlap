@@ -39,6 +39,11 @@ func (h Home) tidy() {
 			files.Remove(dir)
 		}
 	})
+	if isDir(h.path("images")) { // Podman was used here
+		if names := h.leftovers(); len(names) > 0 {
+			discard(names...)
+		}
+	}
 	h.dropData(old)
 	h.dropCaches(old)
 	h.dropImages(old)
@@ -198,12 +203,10 @@ func (h Home) cleanPodman(r wire.CleanRequest, reply *wire.CleanReply) {
 	if output("podman", "version", "--format", "{{.Client.Version}}") == "" {
 		return
 	}
-	for id := range strings.FieldsSeq(output("podman", "ps", "-a", "--filter", "label=offlap", "--format", `{{index .Labels "offlap"}}`)) {
-		if st, err := h.load(id); err != nil || st.State == wire.Done {
-			reply.What = append(reply.What, "container offlap-"+id)
-			if !r.DryRun {
-				output("podman", "rm", "-f", "-t", "0", "offlap-"+id, "offlap-"+id+"-prepare")
-			}
+	for _, name := range h.leftovers() {
+		reply.What = append(reply.What, "container "+name)
+		if !r.DryRun {
+			discard(name)
 		}
 	}
 	if r.All && !r.DryRun {
