@@ -138,6 +138,18 @@ func start(ctx context.Context, p *client.Project, o options, set client.Setting
 			l.Close()
 		}
 	}()
+	if spec.InPodman() {
+		// The containers of a Mac run in a virtual machine, which has files and memory of its own.
+		system, err := l.System(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if system == "darwin" {
+			l.Close()
+			server.Inside = true
+			l = link(server)
+		}
+	}
 	// Connecting and reading the project take about the same time, so they go together.
 	early := make(chan struct{})
 	go func() {
@@ -174,7 +186,7 @@ func start(ctx context.Context, p *client.Project, o options, set client.Setting
 		}
 	}
 	// Written down first: whatever happens to this process, the run can be found.
-	note := client.Record{ID: spec.ID, Server: server.Name, Address: server.Address, Root: p.Root, Name: spec.Name, Created: time.Now(), Tunnels: set.Tunnels}
+	note := client.Record{ID: spec.ID, Server: server.Name, Address: server.Address, Inside: server.Inside, Root: p.Root, Name: spec.Name, Created: time.Now(), Tunnels: set.Tunnels}
 	client.Remember(note)
 	if err := l.Call(ctx, wire.Start, wire.StartRequest{Spec: spec, Secrets: secrets, NoWait: o.on("no-wait")}, &r.st); err != nil {
 		var refused *wire.Error
@@ -414,11 +426,17 @@ func find(rest []string, o options) (*client.Link, string, error) {
 		}
 		return link(s), rest[0], nil
 	}
+	return link(serverOf(r)), r.ID, nil
+}
+
+// serverOf finds where a run is; the address of the server may have changed since.
+func serverOf(r *client.Record) client.Server {
 	s := client.Server{Name: r.Server, Address: r.Address}
 	if cfg, err := client.LoadConfig(); err == nil {
 		if now, ok := cfg.Servers[r.Server]; ok {
 			s = now
 		}
 	}
-	return link(s), r.ID, nil
+	s.Inside = r.Inside
+	return s
 }

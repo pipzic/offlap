@@ -164,9 +164,6 @@ func (s *supervisor) carry(ctx context.Context) (outcome string, code int, err e
 		return "", -1, err
 	}
 	code, err = s.do(ctx, j)
-	if err == nil && code != 0 && eng.outOfMemory() {
-		err = memoryEnding(spec.Memory)
-	}
 	if err == nil && code != 0 && freeDisk(string(s.home)) < 2*minDisk {
 		s.note("the disk of the server is almost full, the command may have failed because of it")
 	}
@@ -239,7 +236,6 @@ type engine interface {
 	prepare(ctx context.Context) (code int, err error)
 	command(argv []string) job
 	files() (dir string, err error) // where the project is after the command
-	outOfMemory() bool
 	close()
 }
 

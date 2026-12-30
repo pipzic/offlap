@@ -22,7 +22,6 @@ import (
 // the caches belongs to the user of the server, never to root.
 type podman struct {
 	*supervisor
-	image string // what to run: a name or a tag of our own
 	id    string // of the image
 	user  string // "uid:gid" when the image does not work as root
 	net   string // container whose network the others share
@@ -52,7 +51,7 @@ func (p *podman) step(ctx context.Context, args ...string) (int, error) {
 
 func (p *podman) stage(ctx context.Context, j job) (int, error) {
 	j.log, j.unit = p.home.run(p.supervisor.id, "prepare.log"), p.name()+"-prepare.scope"
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS == "linux" { // on a Mac only services get here
 		j.memory = p.st.Spec.Memory
 	}
 	return p.do(ctx, j)
@@ -83,9 +82,6 @@ func (p *podman) prepare(ctx context.Context) (int, error) {
 		return code, err
 	}
 	var err error
-	if p.id, err = podmanOut("image", "inspect", "--format", "{{.Id}}", p.image); err != nil {
-		return 0, err
-	}
 	if p.user, err = p.whose(); err != nil {
 		return 0, err
 	}
@@ -134,17 +130,9 @@ func (p *podman) obtain(ctx context.Context) (int, error) {
 		platform = "linux/" + runtime.GOARCH
 	}
 	if spec.Containerfile == "" {
-		p.image = spec.Image
-		// The same name can hold an image of another architecture.
-		arch, err := podmanOut("image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", p.image)
-		if err == nil && strings.HasPrefix(platform, arch) {
-			p.home.usedImage(p.image, false)
-			return 0, nil
-		}
-		code, err := p.step(ctx, "pull", "--platform", platform, spec.Image)
-		if err == nil && code == 0 {
-			p.home.usedImage(p.image, true)
-		}
+		var code int
+		var err error
+		p.id, code, err = p.pull(ctx, spec.Image, platform)
 		return code, err
 	}
 	file := filepath.Join(p.slot.files(), spec.Containerfile)
@@ -162,12 +150,12 @@ func (p *podman) obtain(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	repo := "localhost/offlap/" + strings.ToLower(spec.Project)
-	p.image = repo + ":" + mark[:16]
-	if _, err := podmanOut("image", "inspect", "--format", "{{.Id}}", p.image); err == nil {
-		p.home.usedImage(p.image, false)
+	tag := repo + ":" + mark[:16]
+	if p.id, err = podmanOut("image", "inspect", "--format", "{{.Id}}", tag); err == nil {
+		p.home.usedImage(tag, false)
 		return 0, nil
 	}
-	args := []string{"build", "--platform", platform, "-t", p.image, "-f", file,
+	args := []string{"build", "--platform", platform, "-t", tag, "-f", file,
 		"--label", "offlap.project=" + spec.Project, "--security-opt", "label=disable"}
 	if !isSocket(getenv(userEnv(append(os.Environ(), p.login...)), "XDG_RUNTIME_DIR")+"/bus") && runtime.GOOS == "linux" {
 		// Without the D-Bus of the user the steps of a build cannot get their control groups.
@@ -178,10 +166,29 @@ func (p *podman) obtain(ctx context.Context) (int, error) {
 	}
 	code, err := p.step(ctx, append(args, p.slot.files())...)
 	if code == 0 && err == nil {
-		p.home.usedImage(p.image, true)
-		p.forget(repo)
+		p.home.usedImage(tag, true)
+		p.forget(repo, tag)
+		p.id, err = podmanOut("image", "inspect", "--format", "{{.Id}}", tag)
 	}
 	return code, err
+}
+
+// pull finds an image or brings it and gives its number. A name can lead to an image of another
+// architecture, even change to it while other runs work, so only the number is used later.
+func (p *podman) pull(ctx context.Context, name, platform string) (id string, code int, err error) {
+	for try := 0; ; try++ {
+		out, err := podmanOut("image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", name)
+		if id, arch, _ := strings.Cut(out, " "); err == nil && strings.HasPrefix(platform, arch) {
+			p.home.usedImage(name, try > 0)
+			return id, 0, nil
+		}
+		if try == 3 {
+			return "", 0, &ending{wire.PrepareFailed, fmt.Sprintf("there is no image %s for %s", name, platform)}
+		}
+		if code, err := p.step(ctx, "pull", "--platform", platform, name); err != nil || code != 0 {
+			return "", code, err
+		}
+	}
 }
 
 // usedImage keeps the time an image was used. Only images offlap itself brought are written down,
@@ -215,10 +222,10 @@ func isSocket(path string) bool {
 }
 
 // forget removes old images of the project, the three newest stay.
-func (p *podman) forget(repo string) {
+func (p *podman) forget(repo, newest string) {
 	out, _ := podmanOut("images", "--sort", "created", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "reference="+repo)
 	for i, tag := range strings.Fields(out) {
-		if i >= 3 && tag != p.image {
+		if i >= 3 && tag != newest {
 			podmanOut("rmi", tag)
 		}
 	}
@@ -266,7 +273,7 @@ func (p *podman) whose() (string, error) {
 	user := p.st.Spec.User
 	if user == "" {
 		var err error
-		if user, err = podmanOut("image", "inspect", "--format", "{{.Config.User}}", p.image); err != nil {
+		if user, err = podmanOut("image", "inspect", "--format", "{{.Config.User}}", p.id); err != nil {
 			return "", err
 		}
 	}
@@ -283,11 +290,9 @@ func (p *podman) whose() (string, error) {
 	if data, err := os.ReadFile(memo); err == nil {
 		return string(data), nil
 	}
-	args := []string{"run", "--rm", "--entrypoint", "", "--network", "none", "--security-opt", "label=disable", "--user", user}
-	if runtime.GOOS == "linux" {
-		args = append(args, "--cgroups=disabled")
-	}
-	out, err := podmanOut(append(args, p.image, "sh", "-c", `echo "$(id -u):$(id -g)"`)...)
+	args := []string{"run", "--rm", "--entrypoint", "", "--network", "none", "--security-opt", "label=disable",
+		"--cgroups=disabled", "--user", user}
+	out, err := podmanOut(append(args, p.id, "sh", "-c", `echo "$(id -u):$(id -g)"`)...)
 	if err != nil {
 		return "", err
 	}
@@ -301,17 +306,8 @@ func (p *podman) arguments(name, dir string, argv []string) (args, env []string)
 	spec := &p.st.Spec
 	args = []string{"podman", "--log-level=error", "run", "--name", name, "--label", "offlap=" + p.supervisor.id,
 		"--entrypoint", "", "--security-opt", "label=disable", "--pull", "never",
+		"--cgroups=disabled", // the scope around podman holds the limits
 		"-v", p.slot.files() + ":" + workdir, "-w", filepath.Join(workdir, dir)}
-	if runtime.GOOS == "linux" {
-		// The scope around podman holds the limits.
-		args = append(args, "--cgroups=disabled")
-	} else {
-		limit := fmt.Sprintf("%dm", spec.Memory>>20)
-		args = append(args, "--memory", limit, "--memory-swap", limit)
-		if spec.CPUs > 0 {
-			args = append(args, "--cpus", fmt.Sprint(spec.CPUs))
-		}
-	}
 	if p.net != "" {
 		args = append(args, "--network", "container:"+p.net)
 	} else {
@@ -351,17 +347,17 @@ func (p *podman) arguments(name, dir string, argv []string) (args, env []string)
 			args = append(args, "--env", k+"="+v)
 		}
 	}
-	return slices.Concat(args, []string{p.image}, argv), env
+	return slices.Concat(args, []string{p.id}, argv), env
 }
 
-// hasInit tells whether Podman has its small first process; on a Mac it is in the virtual machine.
+// hasInit tells whether Podman has its small first process.
 func hasInit() bool {
 	for _, f := range []string{"/usr/libexec/podman/catatonit", "/usr/lib/podman/catatonit", "/usr/libexec/catatonit/catatonit"} {
 		if _, err := os.Stat(f); err == nil {
 			return true
 		}
 	}
-	return runtime.GOOS == "darwin"
+	return false
 }
 
 func stopper(name string) func(time.Duration) {
@@ -379,22 +375,10 @@ func (p *podman) command(argv []string) job {
 		p.note("%v", err)
 	}
 	args, env := p.arguments(p.name(), p.st.Spec.Dir, argv)
-	j := job{argv: args, env: env, dir: "/", kill: stopper(p.name())}
-	if runtime.GOOS == "linux" {
-		j.memory = p.st.Spec.Memory
-	}
-	return j
+	return job{argv: args, env: env, dir: "/", memory: p.st.Spec.Memory, kill: stopper(p.name())}
 }
 
 func (p *podman) files() (string, error) { return p.slot.files(), nil }
-
-func (p *podman) outOfMemory() bool {
-	if runtime.GOOS == "linux" {
-		return false // the scope knows
-	}
-	out, _ := podmanOut("inspect", "--format", "{{.State.OOMKilled}}", p.name())
-	return out == "true"
-}
 
 func (p *podman) close() {
 	podmanOut("rm", "-f", "-t", "0", p.name())

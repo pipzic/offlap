@@ -77,7 +77,6 @@ func (n *native) command(argv []string) job {
 }
 
 func (n *native) files() (string, error) { return n.slot.files(), nil }
-func (n *native) outOfMemory() bool      { return false }
 func (n *native) close() {
 	if n.beside != nil {
 		n.beside.stop()

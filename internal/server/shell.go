@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/pipzic/offlap/internal/wire"
 )
@@ -94,4 +95,24 @@ func Attach(h Home, id string) error {
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	c.Run()
 	return nil
+}
+
+// Awake lasts as long as a run goes here or somebody is connected. A Mac calls it in the virtual
+// machine of Podman and does not fall asleep before it ends.
+func Awake(h Home) {
+	l, err := lock(h.path("awake.lock"), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		return // another one is on duty
+	}
+	defer l.Close()
+	for idle := 0; idle < 3; idle++ {
+		time.Sleep(10 * time.Second)
+		free, err := lock(h.path("serving.lock"), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			free.Close()
+		}
+		if err != nil || len(h.active()) > 0 {
+			idle = -1
+		}
+	}
 }

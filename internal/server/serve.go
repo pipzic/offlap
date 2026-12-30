@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -32,7 +33,11 @@ func Serve(h Home) error {
 	if err := os.MkdirAll(h.path("runs"), 0o700); err != nil {
 		return err
 	}
-	fmt.Println(wire.Magic)
+	fmt.Println(wire.Magic, runtime.GOOS)
+	// Tells `awake` that somebody is here.
+	if l, err := lock(h.path("serving.lock"), syscall.LOCK_SH); err == nil {
+		defer l.Close()
+	}
 	s, err := wire.NewSession(pipe{os.Stdin, os.Stdout}, false)
 	if err != nil {
 		return err
@@ -189,6 +194,9 @@ func (h Home) start(q wire.StartRequest) (*wire.Status, error) {
 	}
 	if err := fit(&spec); err != nil {
 		return nil, err
+	}
+	if spec.InPodman() && runtime.GOOS == "darwin" {
+		return nil, wire.Errorf(wire.KindBad, "containers of a Mac run in the virtual machine of Podman")
 	}
 	if spec.InPodman() || len(spec.Services) > 0 {
 		login()

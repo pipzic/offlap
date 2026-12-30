@@ -71,8 +71,10 @@ offlap doctor     # what the server has and what is missing; changes nothing
 offlap setup      # shows the commands, asks, runs them
 ```
 
-A Mac server needs no setup for native runs. For containers Podman makes a small virtual machine
-there; `offlap setup` does that too.
+A Mac server needs no setup for native runs. For containers Podman makes a virtual machine there;
+`offlap setup` does that too and gives it half of the memory. offlap works inside that machine as on
+any Linux server: limits, queue and files are its own. It is started when a run needs it, and the
+Mac does not fall asleep while a run goes.
 
 ### Several machines
 

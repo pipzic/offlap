@@ -155,6 +155,7 @@ type Record struct {
 	ID      string    `json:"id"`
 	Server  string    `json:"server"`
 	Address string    `json:"address"`
+	Inside  bool      `json:"inside,omitempty"` // in the virtual machine of Podman on that Mac
 	Root    string    `json:"root"`
 	Name    string    `json:"name"`
 	Created time.Time `json:"created"`

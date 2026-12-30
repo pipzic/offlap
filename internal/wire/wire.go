@@ -11,8 +11,9 @@ import (
 
 // What the first line from the server can be. Anything before it (a greeting of a shell) is skipped.
 const (
-	Magic = "OFFLAP1"
-	Need  = "OFFLAP-NEED"
+	Magic = "OFFLAP1"       // and the system: the helper is here
+	Need  = "OFFLAP-NEED"   // and what the system is: send the helper
+	No    = "OFFLAP-CANNOT" // and the reason in words
 )
 
 // Requests of offlap.

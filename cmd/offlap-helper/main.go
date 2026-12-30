@@ -19,6 +19,8 @@ func main() {
 		err = server.Supervise(h, args[1])
 	case "exec":
 		server.Exec(args[1])
+	case "awake":
+		server.Awake(h)
 	case "hold":
 		err = server.Hold(args[1])
 	case "attach":

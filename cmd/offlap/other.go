@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,15 +50,20 @@ func cmdList(ctx context.Context, args []string) (int, error) {
 		}
 		ask[s.Name] = s
 	} else if o.on("all") {
-		ask = cfg.Servers
+		maps.Copy(ask, cfg.Servers)
 	} else {
 		for _, r := range client.Records() {
 			if r.Root == root {
-				ask[r.Server] = client.Server{Name: r.Server, Address: r.Address}
-				if s, ok := cfg.Servers[r.Server]; ok {
-					ask[r.Server] = s
-				}
+				s := serverOf(&r)
+				s.Inside = false
+				ask[r.Server] = s
 			}
+		}
+	}
+	for name, s := range maps.Clone(ask) {
+		if s.System == "darwin" || s.System == "" && insideOnce(s.Name) {
+			s.Inside, s.Asleep = true, true
+			ask[name+" inside"] = s
 		}
 	}
 	all := []*Result{}
@@ -71,6 +78,9 @@ func cmdList(ctx context.Context, args []string) (int, error) {
 			err := l.Call(ctx, wire.List, wire.Empty{}, &runs)
 			mu.Lock()
 			defer mu.Unlock()
+			if s.Inside && wire.IsKind(err, wire.KindBad) {
+				return // Podman is not there or off, so nothing goes on in it
+			}
 			if err != nil {
 				say("%v", err)
 				failed = err
@@ -390,7 +400,8 @@ func cmdServer(ctx context.Context, args []string) (int, error) {
 			say("%s", found[0].Error)
 			return exitConnect, nil
 		}
-		cfg.Servers[name] = one.Servers[name]
+		found[0].System = found[0].Can.OS
+		cfg.Servers[name] = found[0].Server
 		if err := cfg.Save(); err != nil {
 			return 0, err
 		}
@@ -413,6 +424,8 @@ type serverAnswer struct {
 	client.Server
 	Error string           `json:"error,omitempty"`
 	Can   *wire.ServerInfo `json:"can,omitempty"`
+	// The virtual machine of Podman on a Mac, where its containers run.
+	Machine *wire.ServerInfo `json:"machine,omitempty"`
 }
 
 func askServers(ctx context.Context, cfg *client.Config) []serverAnswer {
@@ -431,6 +444,16 @@ func askServers(ctx context.Context, cfg *client.Config) []serverAnswer {
 				return
 			}
 			all[i].Can = &info
+			if info.OS == "darwin" && info.Podman != "" {
+				in := all[i].Server
+				in.Inside, in.Asleep = true, true
+				l := link(in)
+				defer l.Close()
+				var machine wire.ServerInfo
+				if l.Call(ctx, wire.Info, wire.Empty{}, &machine) == nil {
+					all[i].Machine = &machine
+				}
+			}
 		})
 	}
 	wg.Wait()
@@ -461,7 +484,12 @@ func printServers(out io.Writer, all []serverAnswer) error {
 		fmt.Fprintf(w, "  processors\t%d, %s\n", c.CPUs, c.CPU)
 		fmt.Fprintf(w, "  memory\t%s, free %s\n", size(c.Memory), size(c.Free))
 		fmt.Fprintf(w, "  disk\tfree %s, offlap uses %s\n", size(c.Disk), size(c.UsedBytes))
-		fmt.Fprintf(w, "  Podman\t%s\n", or(c.Podman, "no"))
+		podman := or(c.Podman, "no")
+		if m := s.Machine; m != nil {
+			podman += fmt.Sprintf(", its virtual machine has %d processors, %s of memory and %s of disk", m.CPUs, size(m.Memory), size(m.Disk))
+			c.Active = append(c.Active, m.Active...)
+		}
+		fmt.Fprintf(w, "  Podman\t%s\n", podman)
 		fmt.Fprintf(w, "  internet\t%s\n", yes(c.Internet))
 		fmt.Fprintf(w, "  tools\t%s\n", or(strings.Join(c.Tools, ", "), "none of the usual"))
 		fmt.Fprintf(w, "  sudo\t%s\n", map[bool]string{true: "without a password", false: "no, or with a password"}[c.Sudo])
@@ -508,10 +536,34 @@ func cmdClean(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	l := link(s)
-	defer l.Close()
-	var reply wire.CleanReply
-	if err := l.Call(ctx, wire.Clean, q, &reply); err != nil {
+	// First what is in the virtual machine of a Mac: it needs the Mac.
+	links := []*client.Link{link(s)}
+	if in := s; s.System == "darwin" || insideOnce(s.Name) {
+		in.Inside, in.Asleep = true, true
+		links = []*client.Link{link(in), links[0]}
+	}
+	ask := func(q wire.CleanRequest) (all wire.CleanReply, err error) {
+		for _, l := range links {
+			var reply wire.CleanReply
+			err := l.Call(ctx, wire.Clean, q, &reply)
+			if l.Server.Inside && wire.IsKind(err, wire.KindBad) {
+				continue // Podman is not there or off
+			}
+			if err != nil {
+				return all, err
+			}
+			all.Bytes += reply.Bytes
+			all.What = append(all.What, reply.What...)
+		}
+		return all, nil
+	}
+	defer func() {
+		for _, l := range links {
+			l.Close()
+		}
+	}()
+	reply, err := ask(q)
+	if err != nil {
 		return 0, err
 	}
 	show := func() error {
@@ -539,7 +591,7 @@ func cmdClean(ctx context.Context, args []string) (int, error) {
 		}
 	}
 	q.DryRun = false
-	if err := l.Call(ctx, wire.Clean, q, &reply); err != nil {
+	if reply, err = ask(q); err != nil {
 		return 0, err
 	}
 	if o.on("json") {
@@ -547,4 +599,9 @@ func cmdClean(ctx context.Context, args []string) (int, error) {
 	}
 	say("removed from %s: %s, %s", s.Name, count(len(reply.What), "item"), size(reply.Bytes))
 	return 0, nil
+}
+
+// insideOnce tells whether a run of this laptop was in the virtual machine of that server.
+func insideOnce(server string) bool {
+	return slices.ContainsFunc(client.Records(), func(r client.Record) bool { return r.Server == server && r.Inside })
 }

@@ -183,8 +183,6 @@ func (p *podman) network() []string {
 	}
 	host, args := "127.0.0.1", []string{"--network", "host"}
 	switch {
-	case runtime.GOOS == "darwin":
-		host, args = "host.containers.internal", nil
 	case hasProgram("pasta"):
 		list := ""
 		for _, port := range t.ports {
@@ -216,13 +214,9 @@ func (p *podman) service(ctx context.Context, sv *wire.Service, inside bool) err
 	fail := func(format string, a ...any) error {
 		return &ending{wire.PrepareFailed, fmt.Sprintf("service %s: ", sv.Name) + fmt.Sprintf(format, a...)}
 	}
-	if _, err := podmanOut("image", "exists", sv.Image); err != nil {
-		if code, err := p.step(ctx, "pull", sv.Image); err != nil || code != 0 {
-			return or2(err, fail("the image %s did not come", sv.Image))
-		}
-		p.home.usedImage(sv.Image, true)
-	} else {
-		p.home.usedImage(sv.Image, false)
+	image, code, err := p.pull(ctx, sv.Image, "linux/"+runtime.GOARCH)
+	if err != nil || code != 0 {
+		return or2(err, fail("the image %s did not come", sv.Image))
 	}
 	name := p.name() + "-" + sv.Name
 	args := []string{"podman", "--log-level=error", "run", "--rm", "--name", name, "--label", "offlap=" + p.supervisor.id,
@@ -249,7 +243,7 @@ func (p *podman) service(ctx context.Context, sv *wire.Service, inside bool) err
 	for k, v := range sv.Env {
 		args = append(args, "--env", k+"="+p.expand(v))
 	}
-	args = append(append(args, sv.Image), sv.Command...)
+	args = append(append(args, image), sv.Command...)
 
 	j.argv, j.kill = args, func(time.Duration) { podmanOut("rm", "-f", "-t", "2", name) }
 	life, stop := context.WithCancel(context.Background())

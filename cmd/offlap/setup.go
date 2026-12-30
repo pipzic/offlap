@@ -45,8 +45,23 @@ func examine(ctx context.Context, o options) (client.Server, []wire.Check, error
 	l := link(s)
 	defer l.Close()
 	var all []wire.Check
-	err = l.Call(ctx, wire.Doctor, wire.Empty{}, &all)
-	return s, all, err
+	if err = l.Call(ctx, wire.Doctor, wire.Empty{}, &all); err != nil || l.Server.System != "darwin" {
+		return s, all, err
+	}
+	in := s
+	in.Inside, in.Asleep = true, true
+	m := link(in)
+	defer m.Close()
+	var more []wire.Check
+	if m.Call(ctx, wire.Doctor, wire.Empty{}, &more) == nil {
+		for _, c := range more {
+			if !c.OK {
+				c.Name, c.Fix = "in Podman", ""
+				all = append(all, c)
+			}
+		}
+	}
+	return s, all, nil
 }
 
 func printChecks(s client.Server, all []wire.Check) {

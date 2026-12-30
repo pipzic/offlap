@@ -27,6 +27,41 @@ import (
 type Server struct {
 	Name    string `toml:"-" json:"name"`
 	Address string `toml:"address" json:"address"`
+	System  string `toml:"system,omitempty" json:"system,omitempty"` // linux, darwin; empty when not known yet
+	// Inside means the virtual machine of Podman on a Mac. For offlap it is one more Linux server
+	// behind the first one, with its own ~/.offlap.
+	Inside bool `toml:"-" json:"inside,omitempty"`
+	Asleep bool `toml:"-" json:"-"` // do not start the virtual machine only to look into it
+}
+
+// inside is what comes before a script that runs in the virtual machine.
+const inside = `PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/opt/podman/bin:$HOME/.local/bin"; ` +
+	`no() { echo "` + wire.No + ` $1"; exit 1; }; ` +
+	`m() { podman machine inspect --format "{{.State}} {{.SSHConfig.Port}} {{.SSHConfig.RemoteUsername}} {{.SSHConfig.IdentityPath}}" 2>/dev/null; }; ` +
+	`command -v podman >/dev/null || no "Podman is not installed on this Mac; see: offlap doctor"; ` +
+	`s="$(m)" || no "Podman has no virtual machine on this Mac yet; see: offlap setup"; ` +
+	`case "$s" in running*) ;; *) %s podman machine start >/dev/null 2>&1; s="$(m)"; ` +
+	`case "$s" in running*) ;; *) no "the virtual machine of Podman does not start; try there: podman machine start";; esac;; esac; ` +
+	`set -- $s; at="$3@127.0.0.1"; o="-i $4 -p $2 -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"; `
+
+const (
+	asleep = `no "the virtual machine of Podman is off";`
+	// While a run goes in the machine or somebody is connected, the Mac must not fall asleep.
+	awake = `(trap "" HUP; exec caffeinate -i ssh -n $o "$at" "$(echo %s | base64 -d)") </dev/null >/dev/null 2>&1 & `
+)
+
+func coded(script string) string { return base64.StdEncoding.EncodeToString([]byte(script)) }
+
+func (s Server) wrap(extra []string, script string) string {
+	if !s.Inside {
+		return script
+	}
+	wake := ""
+	if s.Asleep {
+		wake = asleep
+	}
+	return fmt.Sprintf(inside, wake) + fmt.Sprintf(awake, coded(fmt.Sprintf(place+`exec "$h/helper-%s" awake`, helpers.Version()))) +
+		`exec ssh ` + strings.Join(extra, " ") + ` $o "$at" "$(echo ` + coded(script) + ` | base64 -d)"`
 }
 
 // sshBin can be replaced in tests.
@@ -49,7 +84,7 @@ func (s Server) ssh(ctx context.Context, extra []string, script string) *exec.Cm
 	if !Interactive() {
 		args = append(args, "-o", "BatchMode=yes")
 	}
-	args = append(append(args, extra...), s.Address, "sh -c '"+script+"'")
+	args = append(append(args, extra...), s.Address, "sh -c '"+s.wrap(extra, script)+"'")
 	return exec.CommandContext(ctx, sshBin(), args...)
 }
 
@@ -126,9 +161,16 @@ func (s Server) enter(ctx context.Context) (ses *wire.Session, need []string, er
 	for {
 		line, err := conn.Reader.(*bufio.Reader).ReadString('\n')
 		line = strings.TrimRight(line, "\r\n")
-		if line == wire.Magic {
+		if system, ok := strings.CutPrefix(line, wire.Magic); ok {
 			ses, err := wire.NewSession(conn, true)
+			if err == nil {
+				ses.System = strings.TrimSpace(system)
+			}
 			return ses, nil, err
+		}
+		if why, ok := strings.CutPrefix(line, wire.No+" "); ok {
+			conn.Close()
+			return nil, nil, wire.Errorf(wire.KindBad, "%s: %s", s.Name, why)
 		}
 		if f := strings.Fields(line); len(f) >= 3 && f[0] == wire.Need {
 			conn.Close()
@@ -261,8 +303,19 @@ func (l *Link) session(ctx context.Context) (*wire.Session, error) {
 		}
 	}
 	ses, err := l.Server.dial(ctx)
-	l.ses = ses
+	if ses != nil {
+		l.ses, l.Server.System = ses, ses.System
+	}
 	return ses, err
+}
+
+// System tells what the server runs on, asking it when nobody knows yet.
+func (l *Link) System(ctx context.Context) (string, error) {
+	if l.Server.System != "" {
+		return l.Server.System, nil
+	}
+	err := l.Do(ctx, func(s *wire.Session) error { return nil })
+	return l.Server.System, err
 }
 
 func (l *Link) Close() {

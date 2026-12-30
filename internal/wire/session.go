@@ -24,6 +24,8 @@ const (
 var ErrLost = errors.New("connection lost")
 
 type Session struct {
+	System string // of the server, as the client learned it
+
 	mux  *yamux.Session
 	conn io.ReadWriteCloser
 	last atomic.Int64
