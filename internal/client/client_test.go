@@ -113,6 +113,21 @@ func TestLooksSecret(t *testing.T) {
 	}
 }
 
+func TestPublicPEM(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "a.pem")
+	block := func(kind string) string { return "-----BEGIN " + kind + "-----\nAAAA\n-----END " + kind + "-----\n" }
+	for text, want := range map[string]bool{
+		block("PUBLIC KEY"): true, block("CERTIFICATE") + block("CERTIFICATE"): true, "": false, "AAAA": false,
+		block("PRIVATE KEY"): false, block("CERTIFICATE") + block("EC PRIVATE KEY"): false, block("OPENSSH PRIVATE KEY"): false,
+		block("SOMETHING NEW"): false, block("PUBLIC KEY") + "PRIVATE": false,
+	} {
+		os.WriteFile(p, []byte(text), 0o600)
+		if publicPEM(p) != want {
+			t.Errorf("%q: %v", text, !want)
+		}
+	}
+}
+
 func TestIncludeThroughLink(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	root, other := t.TempDir(), t.TempDir()

@@ -13,7 +13,8 @@ func scoped() bool                                                       { retur
 func newScope(string) *scope                                             { return nil }
 func (s *scope) wrap(argv []string, _ int64, _ float64, _ bool) []string { return argv }
 func (s *scope) look(int)                                                {}
-func (s *scope) memory() int64                                           { return 0 }
+func (s *scope) memory() (used, files int64)                             { return 0, 0 }
+func (s *scope) short() bool                                             { return false }
 func (s *scope) killed() bool                                            { return false }
 func (s *scope) last() bool                                              { return false }
 func (s *scope) end()                                                    {}
@@ -30,6 +31,8 @@ func stayAwake() (pid int) {
 }
 
 func killTogether() {}
+
+func killFirst() {}
 
 func nest([]string) {}
 

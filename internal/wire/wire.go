@@ -171,7 +171,8 @@ type Spec struct {
 	Containerfile string            `json:"containerfile,omitempty"` // or build the image from this file
 	BuildArgs     map[string]string `json:"build_args,omitempty"`
 	Platform      string            `json:"platform,omitempty"`
-	User          string            `json:"user,omitempty"` // in the container, when not the one of the image
+	User          string            `json:"user,omitempty"`   // in the container, when not the one of the image
+	Podman        []string          `json:"podman,omitempty"` // more options of `podman run`
 
 	Prepare       string   `json:"prepare,omitempty"`        // shell command that makes the environment
 	PrepareInputs []string `json:"prepare_inputs,omitempty"` // files it depends on
@@ -265,6 +266,7 @@ type Status struct {
 
 	Memory     int64     `json:"memory,omitempty"`
 	PeakMemory int64     `json:"peak_memory,omitempty"`
+	PeakFiles  int64     `json:"peak_files,omitempty"` // the part of it that was files in memory
 	LogSize    int64     `json:"log_size"`
 	LastOutput time.Time `json:"last_output,omitzero"`
 	Results    []File    `json:"results,omitempty"`

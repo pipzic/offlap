@@ -52,6 +52,7 @@ Where
   --native             on the machine itself (the usual way)
   --platform OS/ARCH   another architecture of the image, for example linux/arm64
   --user UID           user inside the container
+  --podman=OPTION      one more option of "podman run", for example --podman=--cap-add=NET_ADMIN
   --dir DIR            directory inside the project; usually the one you are in
 
 What it gets
@@ -113,6 +114,7 @@ Where it runs
   image = "python:3.14"   containerfile = "Containerfile"   build_args = { NAME = "value" }
   native = true           on the machine itself, when the lines above say otherwise
   platform = "linux/arm64"   user = "1000"   dir = "backend"   name = "shop" (of the project)
+  podman = ["--cap-add=NET_ADMIN", "--device=/dev/net/tun"]   more options of "podman run"
 What it gets
   prepare = "..."         in a container only what goes into the project directory stays; there it
                           stays for all runs until prepare runs again
@@ -201,7 +203,8 @@ after you agreed, once; it asks again when the file asks for more.
 offlap files [--include PATTERN] [--exclude PATTERN] [--json]
 
 Files that would go to the server: what git tracks or would add. Files that look like secrets
-(.env, *.pem, *.key, id_*, tokens) stay on the laptop unless --include names them.
+(.env, *.pem, *.key, id_*, tokens) stay on the laptop unless --include names them. A .pem that git
+tracks goes when only public keys and certificates are in it.
 `,
 	"server": `
 offlap server list [--json]             machines and what each can do

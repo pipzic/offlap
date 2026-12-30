@@ -17,7 +17,7 @@ import (
 
 var viewFlags = []string{"wait=", "s,short", "full", "tail=", "json", "to=", "overwrite"}
 
-var runFlags = parseFlags(append(viewFlags, "on=", "image=", "containerfile=", "native", "platform=", "user=", "dir=",
+var runFlags = parseFlags(append(viewFlags, "on=", "image=", "containerfile=", "native", "platform=", "user=", "podman=", "dir=",
 	"env=", "secret=", "prepare=", "include=", "exclude=", "keep=", "cache=", "tmpfs=", "fresh", "get=", "memory=", "cpus=",
 	"time=", "silence=", "d,detach", "no-wait", "script=", "tunnel=", "data=", "git")...)
 
@@ -336,6 +336,7 @@ func describe(p *client.Project, o options, task string, rest []string) (set cli
 	set.Keep = append(set.Keep, o["keep"]...)
 	set.Cache = append(set.Cache, o["cache"]...)
 	set.Tmpfs = append(set.Tmpfs, o["tmpfs"]...)
+	set.Podman = append(set.Podman, o["podman"]...)
 	set.Get = append(set.Get, o["get"]...)
 	if task == "" && set.Dir == "" && p.Dir != "." {
 		set.Dir = p.Dir

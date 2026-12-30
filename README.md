@@ -142,6 +142,18 @@ offlap run test -- -k login     # more arguments for the command
 
 All settings with examples: `offlap help file`.
 
+A container that needs more than usual gets it with options of `podman run`:
+
+```toml
+[tasks.network]
+image  = "docker.io/library/alpine:3"
+podman = ["--cap-add=NET_ADMIN", "--device=/dev/net/tun", "--sysctl=net.ipv4.ip_forward=1"]
+run    = "ip tuntap add dev tun0 mode tun && ip addr add 10.0.0.1/24 dev tun0"
+```
+
+Podman runs without root, so they give rights inside the container only, never more than your user
+has on the server.
+
 `prepare` runs once and again only when the files it depends on change (`prepare_inputs`; by default
 the usual ones: `requirements*.txt`, `pyproject.toml`, `package-lock.json`, `go.sum`, …) or when
 something it made is gone. What it made stays on the server between runs, and so do directories like
@@ -260,7 +272,8 @@ everything at once.
 
 Files whose names look like secrets (`.env`, `*.pem`, `*.key`, SSH keys like `id_work`, cloud
 credentials) stay on the laptop even when git tracks them; `--include` sends one you name. offlap
-looks at names, not into the files: `offlap files` shows what would go. Variables of the laptop are not
+looks at names, not into the files, with one exception: a `.pem` that git tracks goes when only public
+keys and certificates are in it. `offlap files` shows what would go. Variables of the laptop are not
 passed on. `--secret NAME` passes one: its value goes through the encrypted connection straight to
 your command; offlap never puts it on a command line, into a log or on a disk.
 

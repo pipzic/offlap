@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -35,6 +36,23 @@ func looksSecret(p string) bool {
 	name := p[strings.LastIndexByte(p, '/')+1:]
 	key := strings.HasPrefix(name, "id_") && !strings.Contains(name, ".")
 	return (key || secret.Match(p)) && !notSecret.Match(p)
+}
+
+var pemBlock = regexp.MustCompile(`-----BEGIN ([^-]*)-----`)
+
+// publicPEM tells whether only public keys and certificates are in a file.
+func publicPEM(path string) bool {
+	if st, err := os.Lstat(path); err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 || !strings.HasSuffix(strings.ToLower(path), ".pem") {
+		return false
+	}
+	text, err := os.ReadFile(path)
+	blocks := pemBlock.FindAllSubmatch(text, -1)
+	for _, b := range blocks {
+		if kind := string(b[1]); kind != "PUBLIC KEY" && kind != "RSA PUBLIC KEY" && kind != "CERTIFICATE" {
+			return false
+		}
+	}
+	return err == nil && len(blocks) > 0 && !bytes.Contains(text, []byte("PRIVATE"))
 }
 
 // Files that only make sense on the machine that made them. Sent only when git tracks them.
@@ -81,7 +99,7 @@ func List(root string, include, exclude []string, history bool) (*Listing, error
 		case in.Match(p):
 			add(p)
 		case out.Match(p):
-		case looksSecret(p):
+		case looksSecret(p) && !publicPEM(filepath.Join(root, p)):
 			l.Secrets = append(l.Secrets, p)
 		default:
 			add(p)

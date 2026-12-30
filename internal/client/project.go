@@ -32,6 +32,7 @@ type Settings struct {
 	BuildArgs     map[string]string `toml:"build_args"`
 	Platform      string            `toml:"platform"`
 	User          string            `toml:"user"`
+	Podman        []string          `toml:"podman"` // more options of `podman run`
 	Prepare       string            `toml:"prepare"`
 	PrepareInputs []string          `toml:"prepare_inputs"`
 	Env           map[string]string `toml:"env"`
@@ -213,6 +214,7 @@ func (s Settings) With(o Settings) Settings {
 	text(&s.Memory, o.Memory)
 	text(&s.Time, o.Time)
 	text(&s.Silence, o.Silence)
+	list(&s.Podman, o.Podman)
 	list(&s.PrepareInputs, o.PrepareInputs)
 	list(&s.Secrets, o.Secrets)
 	list(&s.Keep, o.Keep)
@@ -268,6 +270,11 @@ func (s Settings) Check() error {
 			}
 		}
 	}
+	for _, o := range s.Podman {
+		if !strings.HasPrefix(o, "-") {
+			return fmt.Errorf("podman: %q is not an option; write name and value as one: \"--device=/dev/net/tun\"", o)
+		}
+	}
 	for _, m := range []map[string]string{s.Tunnels, s.Data} {
 		for name := range m {
 			if !variable.MatchString(name) {
@@ -315,7 +322,7 @@ func (s Settings) Spec() (wire.Spec, error) {
 	limit, _ := ParseTime(s.Time)
 	silence, _ := ParseTime(s.Silence)
 	return wire.Spec{Dir: s.Dir, Env: s.Env, Image: s.Image, Containerfile: s.Containerfile, BuildArgs: s.BuildArgs,
-		Platform: s.Platform, User: s.User, Prepare: s.Prepare, PrepareInputs: s.PrepareInputs, Keep: s.Keep, Cache: s.Cache,
+		Platform: s.Platform, User: s.User, Podman: s.Podman, Prepare: s.Prepare, PrepareInputs: s.PrepareInputs, Keep: s.Keep, Cache: s.Cache,
 		Tmpfs: s.Tmpfs, Get: s.Get, Memory: memory, CPUs: s.CPUs, Time: int64(limit.Seconds()), Silence: int64(silence.Seconds())}, nil
 }
 

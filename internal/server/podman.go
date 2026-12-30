@@ -44,6 +44,29 @@ func podmanOut(args ...string) (string, error) {
 }
 
 func podmanIn(ctx context.Context, args ...string) (string, error) {
+	out, err := podmanCall(ctx, args...)
+	if !lost(err) {
+		return out, err
+	}
+	// One at a time: a second one would end the containers that work again after the first.
+	if l, e := lock(filepath.Join(os.TempDir(), fmt.Sprintf("offlap-podman-%d.lock", os.Getuid())), syscall.LOCK_EX); e == nil {
+		defer l.Close()
+	}
+	if out, err = podmanCall(ctx, args...); !lost(err) {
+		return out, err
+	}
+	podmanCall(ctx, "system", "migrate")
+	return podmanCall(ctx, args...)
+}
+
+// lost tells whether Podman remembers containers of which no process is left, not even its own pause
+// process, for example after the server had no memory. It refuses everything then, until it is told
+// to begin anew. No container can work at that moment, so none is lost by it.
+func lost(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "system migrate") && strings.Contains(err.Error(), "could not find any running process")
+}
+
+func podmanCall(ctx context.Context, args ...string) (string, error) {
 	c := exec.CommandContext(ctx, "podman", append([]string{"--log-level=error"}, args...)...)
 	c.WaitDelay = time.Second
 	c.Env = userEnv(os.Environ())
@@ -455,6 +478,7 @@ func (p *podman) container(name, dir string, argv []string) job {
 	} else if spec.User != "" {
 		args = append(args, "--user", spec.User)
 	}
+	args = append(args, spec.Podman...)
 	for _, c := range spec.Cache {
 		from := p.home.path("cache", spec.Project, strings.ReplaceAll(strings.Trim(c, "/"), "/", "_"))
 		os.MkdirAll(from, 0o755)

@@ -87,6 +87,7 @@ type Result struct {
 	Created    time.Time        `json:"created"`
 	Seconds    float64          `json:"seconds"`
 	PeakMemory int64            `json:"peak_memory,omitempty"`
+	PeakFiles  int64            `json:"peak_files,omitempty"` // the part of it that was files in memory
 	LogBytes   int64            `json:"log_bytes"`
 	LastOutput *time.Time       `json:"last_output,omitempty"`
 	Results    []client.Fetched `json:"results,omitempty"`
@@ -96,7 +97,7 @@ type Result struct {
 func newResult(server string, st *wire.Status) *Result {
 	r := &Result{ID: st.Spec.ID, Server: server, Project: st.Spec.ProjectName, Name: st.Spec.Name, State: st.State,
 		Outcome: st.Outcome, ExitCode: st.Code, Message: st.Message, Notes: st.Notes, WaitsFor: st.Ahead, WaitsWhy: st.Why,
-		Commit: st.Spec.Commit, Changed: st.Spec.Changed, Created: st.Created, PeakMemory: st.PeakMemory,
+		Commit: st.Spec.Commit, Changed: st.Spec.Changed, Created: st.Created, PeakMemory: st.PeakMemory, PeakFiles: st.PeakFiles,
 		LogBytes: st.LogSize, Seconds: float64(took(st).Milliseconds()) / 1000}
 	if !st.LastOutput.IsZero() {
 		r.LastOutput = &st.LastOutput
@@ -382,6 +383,9 @@ func summary(st *wire.Status) string {
 	text += ", " + short(took(st))
 	if st.PeakMemory > 0 {
 		text += ", memory up to " + size(st.PeakMemory)
+		if st.PeakFiles > st.PeakMemory/10 {
+			text += " (" + size(st.PeakFiles) + " of it files in tmpfs)"
+		}
 	}
 	return text
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -127,6 +128,11 @@ func TestContainerSecret(t *testing.T) {
 	if a := b.ok("run", "--image", image, "--memory", "100M", "--tmpfs", "/tmp", "--", "sh", "-c", "df /tmp | tail -1; echo x > /tmp/f; ls -ld /tmp"); !strings.HasPrefix(a.out, "tmpfs") || !strings.Contains(a.out, "drwxrwxrwt") {
 		t.Errorf("%q", a.out)
 	}
+	if a := b.ok("run", "--image", image, "--memory", "100M", "--podman=--cap-add=NET_ADMIN", "--podman", "--sysctl=net.ipv4.ip_forward=1", "--",
+		"sh", "-c", "ip link add dummy7 type dummy 2>/dev/null || ip route add 203.0.113.0/24 dev lo; cat /proc/sys/net/ipv4/ip_forward"); a.out != "1\n" {
+		t.Errorf("options of podman: %q %q", a.out, a.err)
+	}
+	b.want(119, "run", "--image", image, "--podman", "NET_ADMIN", "--", "true")
 }
 
 // Another user of a container can make files that ours may not touch.
@@ -228,6 +234,25 @@ func TestContainerLimits(t *testing.T) {
 	if out, _ := b.onServer("podman ps -a --format {{.Names}}"); strings.Contains(out, id) {
 		t.Errorf("a container is left: %s", out)
 	}
+}
+
+// All processes of Podman are gone, and it still remembers a container.
+func TestPodmanRevived(t *testing.T) {
+	b := newPodmanBox(t)
+	if os.Getenv("CI") == "" || b.real || runtime.GOOS != "linux" {
+		t.Skip("somebody may use this Podman")
+	}
+	if out, err := exec.Command("podman", "run", "-d", "--name", "forgotten", image, "sleep", "7654").CombinedOutput(); err != nil {
+		t.Fatalf("%s", out)
+	}
+	t.Cleanup(func() { exec.Command("podman", "rm", "-f", "-t", "0", "forgotten").Run() })
+	for _, name := range []string{"conmon", "catatonit", "sleep 7654"} {
+		exec.Command("pkill", "-KILL", "-f", name).Run()
+	}
+	if out, err := exec.Command("podman", "ps").CombinedOutput(); err == nil {
+		t.Skipf("Podman helped itself: %s", out)
+	}
+	b.ok("run", "--image", image, "--memory", "100M", "--", "true")
 }
 
 // A container without its supervisor goes when the next run ends.

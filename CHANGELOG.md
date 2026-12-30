@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `podman = ["--cap-add=NET_ADMIN", "--device=/dev/net/tun"]` and `--podman=OPTION`: more options of
+  `podman run` for tests that need a tunnel, a device or a setting of the kernel.
+- A `.pem` file that git tracks goes to the server when only public keys and certificates are in it.
+- When the whole server is out of memory, the runs go first. The system chose the services of the user
+  before them, and with those went every run and Podman ("invalid internal status").
+- The end of such a run says that the server had no memory left; it named the limit of the run.
+- offlap brings Podman back by itself when it refuses everything with "invalid internal status".
+- The summary tells how much of the memory was files in `tmpfs`.
 - `command` in a task and `run` in a service are answered with the right name of the setting.
 
 ## 0.1.3 (2026-12-30)

@@ -17,7 +17,8 @@ import (
 type scope struct {
 	unit string
 	dir  string // of the control group, empty until it is found
-	oom  int64
+	oom  int64  // processes the system stopped
+	full bool   // the limit was reached
 }
 
 const cgroups = "/sys/fs/cgroup"
@@ -139,22 +140,37 @@ func (s *scope) look(pid int) {
 	}
 }
 
-// memory is what the processes use now, without the part of the file cache the system can drop.
-func (s *scope) memory() int64 {
+// killFirst makes this process and all it starts the first to go when the whole server is out of memory.
+// By itself the system would rather stop the services of the user: with them go all their runs, and
+// Podman does not work any more.
+func killFirst() {
+	const own = "/proc/self/oom_score_adj"
+	if number(own) < 500 {
+		os.WriteFile(own, []byte("500"), 0)
+	}
+}
+
+// memory is what the processes use now, without the part of the file cache the system can drop, and
+// how much of it are files in memory.
+func (s *scope) memory() (used, files int64) {
 	now := number(s.dir + "/memory.current")
 	if now == 0 {
-		return 0
+		return 0, 0
 	}
-	return max(now-keyed(s.dir+"/memory.stat", "inactive_file"), 0)
+	return max(now-keyed(s.dir+"/memory.stat", "inactive_file"), 0), keyed(s.dir+"/memory.stat", "shmem")
 }
 
 // killed tells whether the system stopped a process for want of memory.
 func (s *scope) killed() bool {
 	if s.dir != "" {
 		s.oom = max(s.oom, keyed(s.dir+"/memory.events", "oom_kill"))
+		s.full = s.full || keyed(s.dir+"/memory.events", "oom") > 0
 	}
 	return s.oom > 0
 }
+
+// short tells whether the system stopped a process although the limit was not reached.
+func (s *scope) short() bool { return s != nil && s.oom > 0 && !s.full }
 
 // last asks systemd why the scope ended, for the case when the group was gone too fast.
 func (s *scope) last() bool {

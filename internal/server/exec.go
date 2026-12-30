@@ -46,7 +46,7 @@ type job struct {
 	time    time.Duration
 	silence time.Duration
 	kill    func(grace time.Duration) // stops what is not a child, like a container
-	report  func(memory int64)        // called about twice a second
+	report  func(memory, files int64) // called about twice a second
 	beside  bool                      // a service, not a part of the command
 	began   func() bool               // tells whether the command itself came to run
 	guest   bool                      // the command waits for a person with a terminal
@@ -80,6 +80,7 @@ func Exec(path string) {
 	} else {
 		killTogether()
 	}
+	killFirst()
 	if err := os.Chdir(l.Dir); err != nil {
 		fail(125, "%v", err)
 	}
@@ -196,7 +197,7 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 	// Nothing the command left behind goes on without it.
 	if sc != nil {
 		if over == nil && sc.killed() {
-			over = memoryEnding(j.memory)
+			over = memoryEnding(j.memory, sc)
 		}
 		sc.end()
 	}
@@ -212,7 +213,7 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 		code = 128 + int(ws.Signal())
 	}
 	if sc != nil && over == nil && code != 0 && sc.last() {
-		over = memoryEnding(j.memory)
+		over = memoryEnding(j.memory, sc)
 	}
 	if over != nil {
 		return code, over
@@ -239,8 +240,13 @@ func lastWords(log string) string {
 	return strings.TrimSpace(string(data))
 }
 
-func memoryEnding(limit int64) *ending {
-	return &ending{wire.OutOfMemory, fmt.Sprintf("the run used more than its limit of %s of memory", size(limit))}
+// memoryEnding tells whose memory ended: the run came to its limit, or the server had none left before.
+func memoryEnding(limit int64, sc *scope) *ending {
+	text := "the run used more than its limit of %s of memory; give it more with --memory or `memory` in offlap.toml"
+	if sc.short() {
+		text = "the server had no memory left, the run was still below its limit of %s; run less there at once"
+	}
+	return &ending{wire.OutOfMemory, fmt.Sprintf(text, size(limit))}
 }
 
 // watch returns when the command ended (nil) or has to be stopped.
@@ -263,24 +269,24 @@ func (s *supervisor) watch(ctx context.Context, j job, pid int, sc *scope, t *tr
 		if sc != nil {
 			sc.look(pid)
 			if sc.killed() {
-				return memoryEnding(j.memory)
+				return memoryEnding(j.memory, sc)
 			}
 		}
 		if n%2 == 0 {
 			continue
 		}
-		var used int64
+		var used, inMemory int64
 		if sc != nil {
-			used = sc.memory()
+			used, inMemory = sc.memory()
 			t.reap(processes())
 		} else {
 			_, used = t.list()
 			if j.memory > 0 && used > j.memory {
-				return memoryEnding(j.memory)
+				return memoryEnding(j.memory, sc)
 			}
 		}
 		if j.report != nil {
-			j.report(used)
+			j.report(used, inMemory)
 		}
 		if j.guest && time.Since(began) > guestTime {
 			if _, err := os.Stat(s.home.run(s.id, "attached")); err != nil {

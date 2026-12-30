@@ -392,6 +392,9 @@ func TestLimits(t *testing.T) {
 	if r.Outcome != "memory" || !strings.Contains(r.Message, "100 MB") || len(r.Tail) != 1 {
 		t.Errorf("memory: %+v", r)
 	}
+	if a := b.offlap("run", "--", "cat", "/proc/self/oom_score_adj"); a.code == 0 && a.out != "500\n" {
+		t.Errorf("the run is not the first to go when the server has no memory: %q", a.out)
+	}
 	r = b.json(123, "run", "--json", "--time", "2s", "--", "sh", "-c", "trap '' TERM; while :; do echo x; sleep 0.5; done")
 	if r.Outcome != "time" || r.Seconds < 2 {
 		t.Errorf("time: %+v", r)

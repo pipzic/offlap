@@ -68,9 +68,6 @@ func Supervise(h Home, id string) error {
 	switch {
 	case errors.As(err, &e):
 		s.st.Outcome, s.st.Message = e.outcome, e.text
-		if e.outcome == wire.OutOfMemory {
-			s.st.Message += "; give it more with --memory or `memory` in offlap.toml"
-		}
 	case err != nil:
 		s.st.Outcome, s.st.Message = wire.Broken, err.Error()
 	default:
@@ -196,9 +193,11 @@ func (s *supervisor) carry(ctx context.Context) (outcome string, code int, err e
 	return wire.Failed, code, err
 }
 
-func (s *supervisor) report(memory int64) {
+func (s *supervisor) report(memory, files int64) {
 	s.st.Memory = memory
-	s.st.PeakMemory = max(s.st.PeakMemory, memory)
+	if memory > s.st.PeakMemory {
+		s.st.PeakMemory, s.st.PeakFiles = memory, files
+	}
 	s.save()
 }
 
