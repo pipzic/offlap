@@ -64,7 +64,7 @@ offlap run --image docker.io/library/debian:13 --platform linux/arm64 -- make
 ```
 
 Everything else is the same: files, output, exit codes, limits, results. offlap never switches from
-one way to the other by itself. If the server has no Podman, bring it once:
+one way to the other by itself. If the server has no Podman, bring it once (on Linux with `crun`, also when Docker brought `runc`):
 
 ```sh
 offlap doctor     # what the server has and what is missing; changes nothing

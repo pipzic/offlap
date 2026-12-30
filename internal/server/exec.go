@@ -209,7 +209,11 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 		return code, over
 	}
 	if _, err := os.Stat(mark); code != 0 && err != nil || code == 125 && j.began != nil && !j.began() {
-		return code, fmt.Errorf("the command did not start: %s", lastWords(j.log))
+		why := lastWords(j.log)
+		if strings.Contains(why, "NoCgroups") {
+			why += "\nPodman works with runc here, offlap needs crun; bring it with: offlap setup"
+		}
+		return code, fmt.Errorf("the command did not start: %s", why)
 	}
 	return code, nil
 }

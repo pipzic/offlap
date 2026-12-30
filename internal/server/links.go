@@ -40,7 +40,7 @@ func (s *supervisor) openTunnels() error {
 	s.tunnels = t
 	var err error
 	// The path of a socket may have about a hundred letters, the one of the run can be longer.
-	if t.dir, err = os.MkdirTemp("/tmp", "offlap"); err != nil {
+	if t.dir, err = os.MkdirTemp(filepath.Split(socketDirs)); err != nil {
 		return err
 	}
 	if t.socket, err = net.Listen("unix", filepath.Join(t.dir, "s")); err != nil {

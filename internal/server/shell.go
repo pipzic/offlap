@@ -29,7 +29,7 @@ const heldInside = "/tmp/.offlap-shell"
 // Hold is the command of such a run. It gives its variables, which may be secret, to the shell
 // without writing them down.
 func Hold(at string) error {
-	dir, err := os.MkdirTemp("/tmp", "offlap") // the path of a socket has to be short
+	dir, err := os.MkdirTemp(filepath.Split(socketDirs)) // the path of a socket has to be short
 	if err != nil {
 		return err
 	}

@@ -11,21 +11,25 @@ import (
 	"github.com/pipzic/offlap/internal/wire"
 )
 
-// installers are the package managers offlap knows, with the packages rootless Podman needs.
-var installers = []struct{ tool, podman, bus string }{
-	{"apt-get", "apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y podman uidmap", "DEBIAN_FRONTEND=noninteractive apt-get install -y dbus-user-session"},
-	{"dnf", "dnf install -y podman", ""},
-	{"zypper", "zypper --non-interactive install podman", ""},
-	{"pacman", "pacman -S --noconfirm --needed podman passt", ""},
-	{"apk", "apk add podman", ""},
+// installers are the package managers offlap knows, with the packages rootless Podman needs. crun is
+// named too: where Docker brought runc, Podman is content with that, and offlap is not.
+var installers = []struct{ tool, install, podman, bus string }{
+	{"apt-get", "apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y ", "podman uidmap crun", "dbus-user-session"},
+	{"dnf", "dnf install -y ", "podman crun", ""},
+	{"zypper", "zypper --non-interactive install ", "podman crun", ""},
+	{"pacman", "pacman -S --noconfirm --needed ", "podman passt crun", ""},
+	{"apk", "apk add ", "podman crun", ""},
 }
 
 func checks() []wire.Check {
 	var all []wire.Check
-	podman, bus := "", ""
+	podman, bus, crun := "", "", ""
 	for _, i := range installers {
 		if _, err := exec.LookPath(i.tool); err == nil {
-			podman, bus = i.podman, i.bus
+			podman, crun = i.install+i.podman, i.install+"crun"
+			if i.bus != "" {
+				bus = i.install + i.bus
+			}
 			break
 		}
 	}
@@ -63,6 +67,8 @@ func checks() []wire.Check {
 		c := wire.Check{Name: "Podman", OK: true, Text: version}
 		if err := podmanWorks(); err != nil {
 			c = wire.Check{Name: "Podman", Optional: true, Text: version + " does not work: " + firstLine(err)}
+		} else if runtime := output("podman", "info", "--format", "{{.Host.OCIRuntime.Name}}"); runtime == "runc" {
+			c = wire.Check{Name: "Podman", Optional: true, Text: version + " works with runc, offlap needs crun", Fix: crun, Root: true}
 		}
 		all = append(all, c)
 	}

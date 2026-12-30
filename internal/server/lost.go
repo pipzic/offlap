@@ -9,6 +9,9 @@ import (
 	"github.com/pipzic/offlap/internal/wire"
 )
 
+// socketDirs is where sockets are: their paths have to be short, those of the runs may be long.
+const socketDirs = "/tmp/offlap"
+
 // root is the first process of a job, written down for the case that its supervisor is killed.
 type root struct {
 	PID   int    `json:"pid"`
@@ -57,6 +60,11 @@ func (h Home) bury() {
 			login()
 			if names := h.leftovers(st.Spec.ID); len(names) > 0 {
 				discard(names...)
+			}
+		}
+		for _, name := range []string{"tunnel", "shell"} { // files that name a socket in a directory of its own
+			if at, err := os.ReadFile(h.run(st.Spec.ID, name)); err == nil && strings.HasPrefix(string(at), socketDirs) {
+				os.RemoveAll(filepath.Dir(string(at)))
 			}
 		}
 		os.WriteFile(mark, nil, 0o600)
