@@ -51,6 +51,7 @@ type job struct {
 	began   func() bool               // tells whether the command itself came to run
 	guest   bool                      // the command waits for a person with a terminal
 	stdin   []byte
+	build   bool // Podman makes an image and has to clean up when a step is ended
 }
 
 // launch is what the helper needs to become the command. The arguments go through a file because
@@ -60,6 +61,7 @@ type launch struct {
 	Dir  string   `json:"dir"`
 	Stay bool     `json:"stay,omitempty"` // the helper stays above the command and takes in what it loses
 	Mark string   `json:"mark"`           // file that tells that the command is about to start
+	Each bool     `json:"each,omitempty"` // without memory the system stops one process, not all
 }
 
 func fail(code int, format string, a ...any) {
@@ -73,7 +75,11 @@ func Exec(path string) {
 	if err := readJSON(path, &l); err != nil {
 		fail(125, "%v", err)
 	}
-	killTogether()
+	if l.Each {
+		nest(l.Argv)
+	} else {
+		killTogether()
+	}
 	if err := os.Chdir(l.Dir); err != nil {
 		fail(125, "%v", err)
 	}
@@ -140,7 +146,7 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 	unit := strings.TrimSuffix(j.unit, ".scope")
 	file, mark := s.home.run(s.id, "launch-"+unit+".json"), s.home.run(s.id, "began-"+unit)
 	os.Remove(mark)
-	if err := writeJSON(file, launch{j.argv, j.dir, j.beside, mark}); err != nil {
+	if err := writeJSON(file, launch{j.argv, j.dir, j.beside, mark, j.build}); err != nil {
 		return 0, err
 	}
 	log, err := os.OpenFile(j.log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
@@ -153,7 +159,7 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 	var sc *scope
 	if s.scoped && j.memory > 0 {
 		sc = newScope(j.unit)
-		argv = sc.wrap(argv, j.memory, j.cpus)
+		argv = sc.wrap(argv, j.memory, j.cpus, j.build)
 	}
 	c := exec.Command(argv[0], argv[1:]...)
 	c.Env, c.Dir, c.Stdout, c.Stderr = userEnv(j.env), "/", log, log
@@ -181,6 +187,9 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 		}
 		if j.kill != nil {
 			j.kill(wait)
+		}
+		if j.build {
+			endBuild(t)
 		}
 		t.end(wait)
 	}

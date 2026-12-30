@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/pipzic/offlap/internal/files"
@@ -198,12 +199,15 @@ func (p *podman) obtain(ctx context.Context) (int, error) {
 		p.home.usedImage(tag, false)
 		return 0, nil
 	}
-	args := []string{"build", "--platform", platform, "-t", tag, "-f", file,
-		"--label", "offlap.home=" + string(p.home), "--security-opt", "label=disable"}
-	if !isSocket(getenv(userEnv(append(os.Environ(), p.login...)), "XDG_RUNTIME_DIR")+"/bus") && runtime.GOOS == "linux" {
-		// Without the D-Bus of the user the steps of a build cannot get their control groups.
-		args = append(args, "--isolation", "chroot")
+	// Left alone, Podman gives every step a control group outside of ours, where no limit holds.
+	groups := []string{"--isolation", "chroot"}
+	args := []string{"podman", "--log-level=error"}
+	if p.scoped {
+		groups = []string{"--cgroup-parent", ""} // the helper knows it, see nest
+		args = append(args, "--cgroup-manager=cgroupfs")
 	}
+	args = append(append(args, "build", "--platform", platform, "-t", tag, "-f", file,
+		"--label", "offlap.home="+string(p.home), "--security-opt", "label=disable"), groups...)
 	for k, v := range spec.BuildArgs {
 		args = append(args, "--build-arg", k+"="+v)
 	}
@@ -211,7 +215,7 @@ func (p *podman) obtain(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	before := images()
-	code, err := p.step(ctx, append(args, p.slot.files())...)
+	code, err := p.stage(ctx, job{argv: append(args, p.slot.files()), env: p.login, dir: "/", cpus: spec.CPUs, build: true})
 	for id, name := range images() {
 		// What the build pulled and its layers. An image with a name of this machine is not ours.
 		if _, old := before[id]; !old && before != nil && !strings.HasPrefix(name, "localhost/") {
@@ -319,9 +323,22 @@ func images() map[string]string {
 	return all
 }
 
-func isSocket(path string) bool {
-	st, err := os.Stat(path)
-	return err == nil && st.Mode()&os.ModeSocket != 0
+// endBuild ends the step of a build that is going on. Podman takes it for a failure and removes what
+// it has made so far; killed itself, it would leave that on the disk for ever.
+func endBuild(t *tree) {
+	for until := time.Now().Add(grace); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
+		list, _ := t.list()
+		if len(list) == 0 {
+			return
+		}
+		for _, p := range list {
+			line, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", p.pid))
+			name, _, _ := strings.Cut(string(line), "\x00")
+			if filepath.Base(name) != "podman" && !strings.HasPrefix(name, "buildah-copier") && !strings.HasPrefix(name, "storage-") {
+				syscall.Kill(p.pid, syscall.SIGKILL) // the others are Podman under other names, at work on files
+			}
+		}
+	}
 }
 
 // forget removes old images of the project, the three newest stay.

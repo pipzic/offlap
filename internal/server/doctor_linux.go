@@ -116,3 +116,8 @@ func subordinate() string {
 	}
 	return command + " " + quote(name)
 }
+
+func isSocket(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode()&os.ModeSocket != 0
+}

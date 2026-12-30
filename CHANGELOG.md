@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 (2026-12-30)
+
+- The limits of a run hold for the build of its Containerfile too. Podman gave every step of a build a
+  control group of its own, and a step could take all the memory of the server.
+- A build that was stopped or ran out of memory leaves nothing on the disk of the server.
+
 ## 0.1.0 (2026-12-30)
 
 The first release.

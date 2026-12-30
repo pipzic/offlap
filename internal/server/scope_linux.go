@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -62,26 +63,68 @@ func newScope(unit string) *scope {
 	return &scope{unit: unit}
 }
 
-// wrap puts the command into the scope. systemd-run becomes the command, so its number stays.
-func (s *scope) wrap(argv []string, memory int64, cpus float64) []string {
+// wrap puts the command into the scope. systemd-run becomes the command, so its number stays. With
+// each the rest goes on when the system stops one process for want of memory.
+func (s *scope) wrap(argv []string, memory int64, cpus float64, each bool) []string {
 	args := []string{"--scope", "--quiet", "--unit=" + s.unit,
 		"-p", fmt.Sprintf("MemoryMax=%d", memory), "-p", "MemorySwapMax=0"}
 	if cpus > 0 {
 		args = append(args, "-p", fmt.Sprintf("CPUQuota=%d%%", int(cpus*100)))
 	}
+	if each {
+		args = append(args, "-p", "Delegate=yes")
+		if systemd() >= 253 { // an earlier one leaves the rest alone and does not know the word
+			args = append(args, "-p", "OOMPolicy=continue")
+		}
+	}
 	c := userManager("systemd-run", append(append(args, "--"), argv...)...)
 	return append([]string{c.Path}, c.Args[1:]...)
+}
+
+// systemd is the number of its version, 0 when it does not tell.
+func systemd() (version int) {
+	out, _ := exec.Command("systemctl", "--version").Output()
+	fmt.Sscanf(string(out), "systemd %d", &version)
+	return version
 }
 
 // killTogether asks the system to stop all of this scope when memory ends. Otherwise it takes one
 // process, and a command that does not look at its children ends well without a part of its work.
 func killTogether() {
+	if own := ownScope(); own != "" {
+		os.WriteFile(cgroups+own+"/memory.oom.group", []byte("1"), 0)
+	}
+}
+
+// nest makes room for the control groups of a build inside this scope, where its limits hold. A
+// group with others in it may have no processes itself, so this one moves aside.
+func nest(argv []string) {
+	own := ownScope()
+	if own == "" {
+		return
+	}
+	aside := cgroups + own + "/podman"
+	err := os.Mkdir(aside, 0o755)
+	if err == nil {
+		err = os.WriteFile(aside+"/cgroup.procs", []byte(strconv.Itoa(os.Getpid())), 0)
+	}
+	if err != nil {
+		fail(125, "no control group for the build: %v", err)
+	}
+	if i := slices.Index(argv, "--cgroup-parent"); i >= 0 {
+		argv[i+1] = own + "/steps"
+	}
+}
+
+// ownScope is the control group of this process when offlap made it.
+func ownScope() string {
 	data, _ := os.ReadFile("/proc/self/cgroup")
 	for line := range strings.Lines(string(data)) {
 		if p, ok := strings.CutPrefix(strings.TrimSpace(line), "0::"); ok && strings.HasPrefix(filepath.Base(p), "offlap-") {
-			os.WriteFile(cgroups+p+"/memory.oom.group", []byte("1"), 0)
+			return p
 		}
 	}
+	return ""
 }
 
 func (s *scope) look(pid int) {
