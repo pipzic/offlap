@@ -198,6 +198,12 @@ func TestCommand(t *testing.T) {
 	}
 	b.want(119, "run")
 	b.want(119, "help", "no-such-word")
+	if r := b.json(119, "run", "--json", "--nope"); r.Outcome != "wrong-call" {
+		t.Errorf("%+v", r)
+	}
+	if r := b.json(120, "run", "--json", "exit 120"); r.Outcome != "failed" || *r.ExitCode != 120 {
+		t.Errorf("%+v", r)
+	}
 	b.want(119, "run", "--memory", "lots", "--", "true")
 	b.want(119, "run", "--unknown", "--", "true")
 }
@@ -599,10 +605,17 @@ func TestNoServer(t *testing.T) {
 	if b.real {
 		t.Skip("needs the stand-in for ssh")
 	}
+	id := strings.TrimSpace(b.ok("run", "-d", "--", "true").out)
 	os.WriteFile(filepath.Join(filepath.Dir(b.dir), "down"), nil, 0o600)
+	if a := b.want(120, "list"); !strings.Contains(a.out, id) || !strings.Contains(a.out, "unknown") {
+		t.Errorf("a run is forgotten without a connection: %q\n%s", a.out, a.err)
+	}
 	a := b.want(120, "run", "--", "touch", "here")
 	if !strings.Contains(a.err, "Network is unreachable") || b.read("here") != "" {
 		t.Errorf("%s", a.err)
+	}
+	if r := b.json(120, "run", "--json", "--", "true"); r.Outcome != "no-connection" || !strings.Contains(r.Message, "unreachable") {
+		t.Errorf("%+v", r)
 	}
 	os.Remove(filepath.Join(filepath.Dir(b.dir), "down"))
 	b.ok("server", "add", "other", "me@other")

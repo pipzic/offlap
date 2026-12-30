@@ -195,6 +195,7 @@ send:
 	if err := client.Remember(note); err != nil {
 		return nil, err
 	}
+	current = spec.ID
 	// The server answers at once. An interruption now would leave a run nobody knows of, so it
 	// takes effect a few seconds later.
 	calm, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -203,7 +204,7 @@ send:
 	if err := l.Call(calm, wire.Start, wire.StartRequest{Spec: spec, Secrets: secrets, NoWait: o.on("no-wait")}, &r.st); err != nil {
 		var refused *wire.Error
 		if errors.As(err, &refused) {
-			note.Refused = true
+			note.Refused, current = true, ""
 			client.Remember(note)
 			if refused.Kind == wire.KindChanged && try < 3 {
 				try++ // somebody cleaned the server after the files came

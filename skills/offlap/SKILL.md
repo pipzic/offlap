@@ -53,7 +53,7 @@ These mean the last run of the project; for an earlier one take its name from `o
 | Code | What to do |
 |------|------------|
 | 119 | wrong call or offlap.toml: read the message |
-| 120 | no connection: `offlap wait` later |
+| 120 | no connection: wait a minute, then `offlap wait` |
 | 121 | still running: `offlap wait` |
 | 122 | preparation failed: `offlap logs --prepare` |
 | 123 | ended by a limit or a stop: the message says which; raise `--memory` or `--time` only with a reason |
@@ -62,7 +62,9 @@ These mean the last run of the project; for an earlier one take its name from `o
 | 130 | interrupted before there was a run: nothing was started |
 | other | the code of the command itself |
 
-Add `--json` to tell a code of the command from a code of offlap: see `outcome`.
+The command may return one of these numbers itself; offlap then says "of the command itself". With
+`--json` look at `outcome`: `failed` is the command, with its code in `exit_code`; `no-connection`,
+`prepare-failed`, `error` and the like are not. No `outcome`: the run still goes on.
 
 ## Files
 

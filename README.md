@@ -177,8 +177,10 @@ and offlap says for whom. A run over its memory ends alone and says so.
 | 125 | offlap itself failed |
 | 130 | interrupted before there was a run |
 
-With `--json` the field `outcome` says it in one word, so a command that itself returns 119 is not
-mistaken for offlap.
+A command may return one of these numbers itself. With `--json` the field `outcome` tells them apart:
+`ok` and `failed` are the command, with its code in `exit_code`; `prepare-failed`, `memory`, `time`,
+`silence`, `disk`, `stopped`, `lost` are the ends of a run; `wrong-call`, `no-connection`, `busy`,
+`interrupted` and `error` are offlap. Without `outcome` the run still goes on, see `state`.
 
 ## Secrets
 

@@ -75,8 +75,8 @@ type Result struct {
 	Server     string           `json:"server"`
 	Project    string           `json:"project"`
 	Name       string           `json:"name"`
-	State      string           `json:"state"`             // queued, preparing, running, done
-	Outcome    string           `json:"outcome,omitempty"` // ok, failed, prepare-failed, memory, time, silence, disk, stopped, lost, error
+	State      string           `json:"state"`             // queued, preparing, running, done; unknown in a list without a connection
+	Outcome    string           `json:"outcome,omitempty"` // ok, failed, prepare-failed, memory, time, silence, disk, stopped, lost, error; more in judge
 	ExitCode   *int             `json:"exit_code,omitempty"`
 	Message    string           `json:"message,omitempty"`
 	Notes      []string         `json:"notes,omitempty"`
@@ -107,6 +107,7 @@ func newResult(server string, st *wire.Status) *Result {
 }
 
 func printJSON(v any) error {
+	answered = true
 	e := json.NewEncoder(os.Stdout)
 	e.SetEscapeHTML(false)
 	e.SetIndent("", "  ")
@@ -148,6 +149,7 @@ func exitCode(st *wire.Status) int {
 
 // follow shows the run until it ends or the caller has waited enough.
 func (v *view) follow(ctx context.Context, l *client.Link, id string) (int, error) {
+	current = id
 	whole := ctx
 	if v.wait > 0 {
 		var cancel context.CancelFunc
@@ -358,6 +360,9 @@ func summary(st *wire.Status) string {
 		text += "ok"
 	case st.Outcome == wire.Failed:
 		text += fmt.Sprintf("failed with code %d", *st.Code)
+		if c := *st.Code; c >= exitUsage && c <= exitBroken || c == exitBreak {
+			text += " of the command itself"
+		}
 	case st.Outcome == wire.PrepareFailed:
 		text += "did not start: " + st.Message
 	case st.Outcome == wire.Lost:

@@ -49,6 +49,7 @@ func (f flags) take(args []string, o options) ([]string, error) {
 	case !takes && joined:
 		return nil, usagef("flag --%s takes no value", key)
 	case !takes:
+		asJSON = asJSON || key == "json"
 		o[key] = append(o[key], "yes")
 		return args[1:], nil
 	case joined:

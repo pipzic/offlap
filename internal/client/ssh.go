@@ -360,6 +360,9 @@ func (l *Link) Do(ctx context.Context, f func(*wire.Session) error) error {
 			l.Say("the connection with %s is lost, trying again", l.Server.Name)
 		}
 		if time.Since(since) > l.Patience {
+			if errors.Is(err, ErrConnect) {
+				return err
+			}
 			return fmt.Errorf("%w: %v", ErrConnect, err)
 		}
 		select {

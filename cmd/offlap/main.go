@@ -106,27 +106,42 @@ func main() {
 	os.Exit(code)
 }
 
+// What the answer of --json needs when there is no result to show.
+var (
+	asJSON   bool   // --json was given
+	answered bool   // the answer is printed
+	current  string // the run it is about
+)
+
 // report prints an error and finds its exit code.
 func report(name string, err error) int {
+	code, outcome, text := judge(name, err)
+	say("%s", text)
+	if asJSON && !answered {
+		printJSON(struct {
+			ID      string `json:"id,omitempty"`
+			Outcome string `json:"outcome"`
+			Message string `json:"message"`
+		}{current, outcome, text})
+	}
+	return code
+}
+
+func judge(name string, err error) (code int, outcome, text string) {
 	var usage *usageError
 	switch {
 	case errors.As(err, &usage):
-		say("%v; see: offlap help %s", err, name)
-		return exitUsage
+		return exitUsage, "wrong-call", fmt.Sprintf("%v; see: offlap help %s", err, name)
 	case errors.Is(err, context.Canceled):
-		say("interrupted")
-		return exitBreak
-	}
-	say("%v", err)
-	switch {
+		return exitBreak, "interrupted", "interrupted"
 	case errors.Is(err, client.ErrConnect), errors.Is(err, wire.ErrLost):
-		return exitConnect
+		return exitConnect, "no-connection", err.Error()
 	case wire.IsKind(err, wire.KindBusy):
-		return exitBusy
+		return exitBusy, "busy", err.Error()
 	case wire.IsKind(err, wire.KindBad), wire.IsKind(err, wire.KindNotFound), errors.Is(err, errPlain):
-		return exitUsage
+		return exitUsage, "wrong-call", err.Error()
 	}
-	return exitBroken
+	return exitBroken, wire.Broken, err.Error()
 }
 
 // errPlain marks errors of the caller that need no hint about the help.

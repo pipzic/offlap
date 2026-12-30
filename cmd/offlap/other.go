@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -66,7 +67,7 @@ func cmdList(ctx context.Context, args []string) (int, error) {
 			ask[name+" inside"] = s
 		}
 	}
-	all := []*Result{}
+	all, answers := []*Result{}, 0
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var failed error
@@ -84,10 +85,17 @@ func cmdList(ctx context.Context, args []string) (int, error) {
 			if err != nil {
 				say("%v", err)
 				failed = err
+				known := client.Records()
+				for i := len(known) - 1; i >= max(0, len(known)-50); i-- { // what the laptop itself remembers
+					if r := known[i]; r.Server == s.Name && r.Inside == s.Inside && (root == "" || r.Root == root) {
+						all = append(all, &Result{ID: r.ID, Server: r.Server, Project: filepath.Base(r.Root), Name: r.Name, State: "unknown", Created: r.Created})
+					}
+				}
 			}
 			for _, st := range runs {
 				if key == "" || st.Spec.Project == key {
 					all = append(all, newResult(s.Name, &st))
+					answers++
 				}
 			}
 		})
@@ -97,7 +105,9 @@ func cmdList(ctx context.Context, args []string) (int, error) {
 	if o.on("json") {
 		err = printJSON(all)
 	} else if len(all) == 0 {
-		say("no runs")
+		if failed == nil {
+			say("no runs")
+		}
 	} else {
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "RUN\tSERVER\tPROJECT\tSTATE\tTOOK\tSTARTED\tWHAT")
@@ -107,7 +117,7 @@ func cmdList(ctx context.Context, args []string) (int, error) {
 		}
 		err = w.Flush()
 	}
-	if err == nil && failed != nil && len(all) == 0 {
+	if err == nil && failed != nil && answers == 0 {
 		return exitConnect, nil
 	}
 	return 0, err
