@@ -230,9 +230,6 @@ func (h Home) cleanPodman(r wire.CleanRequest, reply *wire.CleanReply) {
 			discard(name)
 		}
 	}
-	if r.All && !r.DryRun {
-		h.dropImages(time.Now().Add(time.Minute))
-	}
 	ref := "localhost/offlap/*"
 	if r.Project != "" {
 		ref = "localhost/offlap/" + strings.ToLower(r.Project)
@@ -241,6 +238,12 @@ func (h Home) cleanPodman(r wire.CleanRequest, reply *wire.CleanReply) {
 		reply.What = append(reply.What, "image "+tag)
 		if !r.DryRun {
 			output("podman", "rmi", tag)
+		}
+	}
+	if brought, _ := os.ReadDir(h.path("images")); r.All && len(brought) > 0 {
+		reply.What = append(reply.What, fmt.Sprintf("images and layers that offlap brought (%d)", len(brought)))
+		if !r.DryRun {
+			h.dropImages(time.Now().Add(time.Minute))
 		}
 	}
 }

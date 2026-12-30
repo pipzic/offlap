@@ -209,7 +209,14 @@ func (p *podman) obtain(ctx context.Context) (int, error) {
 	if err := p.shortNames(); err != nil {
 		return 0, err
 	}
+	before := images()
 	code, err := p.step(ctx, append(args, p.slot.files())...)
+	for id, name := range images() {
+		// What the build pulled and its layers. An image with a name of this machine is not ours.
+		if _, old := before[id]; !old && before != nil && !strings.HasPrefix(name, "localhost/") {
+			p.home.usedImage(id, true)
+		}
+	}
 	if code == 0 && err == nil {
 		p.home.usedImage(tag, true)
 		p.forget(repo, tag)
@@ -278,17 +285,36 @@ func (h Home) usedImage(name string, ours bool) {
 }
 
 func (h Home) dropImages(before time.Time) {
-	list, _ := os.ReadDir(h.path("images"))
-	for _, d := range list {
-		mark := h.path("images", d.Name())
-		if st, err := d.Info(); err != nil || !st.ModTime().Before(before) {
-			continue
-		}
-		name, _ := os.ReadFile(mark)
-		if _, err := podmanOut("rmi", string(name)); err == nil || strings.Contains(err.Error(), "not known") {
-			os.Remove(mark)
+	for again := true; again; { // an image goes only after those that are built on it
+		again = false
+		list, _ := os.ReadDir(h.path("images"))
+		for _, d := range list {
+			mark := h.path("images", d.Name())
+			if st, err := d.Info(); err != nil || !st.ModTime().Before(before) {
+				continue
+			}
+			name, _ := os.ReadFile(mark)
+			if _, err := podmanOut("rmi", string(name)); err == nil || strings.Contains(err.Error(), "not known") {
+				if os.Remove(mark) == nil {
+					again = true
+				}
+			}
 		}
 	}
+}
+
+// images lists what Podman has, also layers without a name; nil when it does not answer.
+func images() map[string]string {
+	out, err := podmanOut("images", "-a", "--no-trunc", "--format", "{{.ID}} {{.Repository}}")
+	if err != nil {
+		return nil
+	}
+	all := map[string]string{}
+	for line := range strings.Lines(out) {
+		id, name, _ := strings.Cut(strings.TrimSpace(line), " ")
+		all[strings.TrimPrefix(id, "sha256:")] = name
+	}
+	return all
 }
 
 func isSocket(path string) bool {

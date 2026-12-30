@@ -100,7 +100,7 @@ func TestContainerOtherUser(t *testing.T) {
 func TestContainerfile(t *testing.T) {
 	b := newPodmanBox(t)
 	mark := fmt.Sprint(time.Now().UnixNano())
-	b.write("Containerfile", "FROM "+image+"\nARG WHAT=none\nCOPY needed.txt /\nRUN echo building; adduser -D -u 1234 app; echo $WHAT > /what\nUSER app\nENTRYPOINT [\"false\"]\n")
+	b.write("Containerfile", "FROM tianon/true AS other\nLABEL n="+mark+"\nFROM "+image+"\nCOPY --from=other /true /other\nARG WHAT=none\nCOPY needed.txt /\nRUN echo building; adduser -D -u 1234 app; echo $WHAT > /what\nUSER app\nENTRYPOINT [\"false\"]\n")
 	b.write("needed.txt", mark)
 	b.write("offlap.toml", `
 containerfile = "Containerfile"
@@ -129,6 +129,9 @@ get = ["made", "d"]
 	if a = b.ok("run", "test"); !strings.HasPrefix(a.out, mark+"-new\n") {
 		t.Errorf("a change was missed: %q", a.out)
 	}
+	// The layers of the first stage have no name; offlap has to know them to remove them one day.
+	b.ok("run", "--native", "--", "sh", "-c", `for id in $(podman images -aq --no-trunc --filter label=n=`+mark+` --filter dangling=true); do
+		grep -q "${id#sha256:}" "${OFFLAP_HOME:-$HOME/.offlap}"/images/* || exit 1; found=1; done; [ "$found" ]`)
 	b.write("Containerfile", "FROM "+image+"\nRUN echo problem >&2; exit 5\n")
 	r := b.json(122, "run", "test", "--json")
 	if r.Outcome != "prepare-failed" || !strings.Contains(strings.Join(r.Tail, "\n"), "problem") {
