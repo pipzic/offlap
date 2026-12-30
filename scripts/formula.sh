@@ -41,7 +41,6 @@ $(file linux amd64)
 
   def install
     bin.install "offlap"
-    pkgshare.install "skills"
   end
 
   test do

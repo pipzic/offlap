@@ -23,7 +23,7 @@ if [ "${1:-}" = --all ]; then
 		dir=dist/offlap-$system
 		mkdir -p "$dir"
 		build "${system%-*}" "${system#*-}" "$dir/offlap" ./cmd/offlap
-		cp -R LICENSE NOTICE THIRD_PARTY_LICENSES README.md CHANGELOG.md skills "$dir"
+		cp LICENSE NOTICE THIRD_PARTY_LICENSES README.md CHANGELOG.md "$dir"
 		COPYFILE_DISABLE=1 tar -czf "$dir.tar.gz" -C dist "offlap-$system"
 		rm -r "$dir"
 	done

@@ -213,13 +213,19 @@ A command may return one of these numbers itself. With `--json` the field `outco
 ## AI agents
 
 offlap notices when an AI agent calls it and then prints only the last lines and the result; `--json`
-gives the same as data. [`skills/offlap`](skills/offlap/SKILL.md) is a skill in the open
-[Agent Skills](https://agentskills.io) format. Homebrew brings it along; link it to where your agent
-looks for skills, and it stays up to date with the program:
+gives the same as data.
 
-```sh
-ln -s "$(brew --prefix)/share/offlap/skills/offlap" ~/.claude/skills/offlap   # Claude Code
-ln -s "$(brew --prefix)/share/offlap/skills/offlap" ~/.agents/skills/offlap   # Codex
+Make a skill for your agent, and it will use offlap by itself. A few lines are enough, `offlap help`
+tells the agent the rest:
+
+```markdown
+---
+name: offlap
+description: Run tests and builds of a project on another machine with offlap instead of this laptop.
+---
+Run tests and builds with `offlap run --wait 9m -- COMMAND`, or `offlap run --wait 9m TASK` when the
+project has an `offlap.toml`. After code 120 or 121 the run goes on: call `offlap wait`, do not start
+it again. Look for the reason of a failure with `offlap logs --grep`. The rest: `offlap help`.
 ```
 
 ## How it works
