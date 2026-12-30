@@ -5,12 +5,12 @@ set -eu
 tag=${1:?usage: formula.sh vX.Y.Z}
 cd "$(dirname "$0")/../dist"
 if command -v sha256sum >/dev/null; then sum=sha256sum; else sum="shasum -a 256"; fi
-$sum offlap-linux-amd64 offlap-linux-arm64 offlap-darwin-arm64 offlap-darwin-amd64 >SHA256SUMS
+$sum offlap-linux-amd64.tar.gz offlap-linux-arm64.tar.gz offlap-darwin-arm64.tar.gz offlap-darwin-amd64.tar.gz >SHA256SUMS
 
 file() { # OS ARCH
 	cat <<END
-      url "https://github.com/pipzic/offlap/releases/download/$tag/offlap-$1-$2"
-      sha256 "$(sed -n "s/ .*offlap-$1-$2\$//p" SHA256SUMS)"
+      url "https://github.com/pipzic/offlap/releases/download/$tag/offlap-$1-$2.tar.gz"
+      sha256 "$(sed -n "s/ .*offlap-$1-$2.tar.gz\$//p" SHA256SUMS)"
 END
 }
 
@@ -40,7 +40,8 @@ $(file linux amd64)
   end
 
   def install
-    bin.install Dir["offlap-*"].first => "offlap"
+    bin.install "offlap"
+    pkgshare.install "skills"
   end
 
   test do

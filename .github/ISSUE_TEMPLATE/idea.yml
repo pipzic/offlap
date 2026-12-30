@@ -1,0 +1,11 @@
+name: An idea
+description: Something offlap should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do
+      description: The task and what you do today; a solution is welcome but not needed.
+    validations:
+      required: true

@@ -1,7 +1,7 @@
 offlap
 Copyright 2026 pipzic
 
-The programs contain these libraries:
+The programs contain these libraries; the texts of their licenses are in THIRD_PARTY_LICENSES:
 
   github.com/hashicorp/yamux   Mozilla Public License 2.0   https://github.com/hashicorp/yamux
   github.com/BurntSushi/toml   MIT                          https://github.com/BurntSushi/toml

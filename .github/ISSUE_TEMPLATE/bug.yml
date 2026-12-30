@@ -1,0 +1,24 @@
+name: Something does not work
+description: A wrong result, a confusing message or a crash
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command, its whole output and what you expected instead.
+      render: console
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `offlap doctor`
+      render: console
+  - type: input
+    id: version
+    attributes:
+      label: Version and systems
+      placeholder: offlap 0.1.0, macOS 26 to Ubuntu 24.04
+    validations:
+      required: true

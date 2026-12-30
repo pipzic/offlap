@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds offlap with the helpers for all systems inside. The result is dist/offlap, or
-# dist/offlap-OS-ARCH for every system with --all.
+# Builds offlap with the helpers for all systems inside. The result is dist/offlap, or an archive
+# dist/offlap-OS-ARCH.tar.gz for every system with --all.
 set -eu
 cd "$(dirname "$0")/.."
 version=${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}
@@ -20,7 +20,12 @@ for system in linux-amd64 linux-arm64 darwin-arm64 darwin-amd64; do
 done
 if [ "${1:-}" = --all ]; then
 	for system in linux-amd64 linux-arm64 darwin-arm64 darwin-amd64; do
-		build "${system%-*}" "${system#*-}" "dist/offlap-$system" ./cmd/offlap
+		dir=dist/offlap-$system
+		mkdir -p "$dir"
+		build "${system%-*}" "${system#*-}" "$dir/offlap" ./cmd/offlap
+		cp -R LICENSE NOTICE THIRD_PARTY_LICENSES README.md CHANGELOG.md skills "$dir"
+		COPYFILE_DISABLE=1 tar -czf "$dir.tar.gz" -C dist "offlap-$system"
+		rm -r "$dir"
 	done
 else
 	build "$(go env GOOS)" "$(go env GOARCH)" dist/offlap ./cmd/offlap

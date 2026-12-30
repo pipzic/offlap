@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="400" viewBox="0 0 820 400" role="img" aria-label="offlap runs the tests on another machine and brings the result back">
+<rect width="820" height="400" rx="10" fill="#0d1117"/><rect x=".5" y=".5" width="819" height="399" rx="9.5" fill="none" stroke="#30363d"/>
+<circle cx="24" cy="22" r="6" fill="#ff5f57"/><circle cx="44" cy="22" r="6" fill="#febc2e"/><circle cx="64" cy="22" r="6" fill="#28c840"/>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace" font-size="14" xml:space="preserve">
+<text x="24" y="72" xml:space="preserve"><tspan fill="#7ee787">$ </tspan><tspan fill="#f0f6fc">offlap run test</tspan></text>
+<text x="24" y="95" xml:space="preserve"><tspan fill="#79c0ff">offlap: run k7m2qa on box: test (sent 214 files, 1.9 MB)</tspan></text>
+<text x="24" y="118" xml:space="preserve"><tspan fill="#c9d1d9">........................................................................ [100%]</tspan></text>
+<text x="24" y="141" xml:space="preserve"><tspan fill="#7ee787">412 passed in 38.11s</tspan></text>
+<text x="24" y="164" xml:space="preserve"><tspan fill="#79c0ff">offlap: k7m2qa ok, 39s, memory up to 1.2 GB</tspan></text>
+<text x="24" y="210" xml:space="preserve"><tspan fill="#7ee787">$ </tspan><tspan fill="#f0f6fc">offlap run -d --get 'dist/*' -- make release</tspan><tspan fill="#8b949e">     # start it and close the laptop</tspan></text>
+<text x="24" y="233" xml:space="preserve"><tspan fill="#79c0ff">offlap: run p3x9fd on box: make release</tspan></text>
+<text x="24" y="256" xml:space="preserve"><tspan fill="#c9d1d9">p3x9fd</tspan></text>
+<text x="24" y="302" xml:space="preserve"><tspan fill="#7ee787">$ </tspan><tspan fill="#f0f6fc">offlap wait</tspan><tspan fill="#8b949e">                                      # at home, on another network</tspan></text>
+<text x="24" y="325" xml:space="preserve"><tspan fill="#c9d1d9">packed dist/shop-2.1.0.tar.gz</tspan></text>
+<text x="24" y="348" xml:space="preserve"><tspan fill="#79c0ff">offlap: brought back to ~/shop: dist/shop-2.1.0.tar.gz</tspan></text>
+<text x="24" y="371" xml:space="preserve"><tspan fill="#79c0ff">offlap: p3x9fd ok, 6m12s, memory up to 3.4 GB</tspan></text>
+</g></svg>

@@ -1,37 +1,62 @@
 # offlap
 
-Runs the tests and builds of your project on another machine, over SSH, as if they ran on your
-laptop.
+[![test](https://github.com/pipzic/offlap/actions/workflows/test.yml/badge.svg)](https://github.com/pipzic/offlap/actions/workflows/test.yml)
+[![release](https://img.shields.io/github/v/release/pipzic/offlap)](https://github.com/pipzic/offlap/releases)
+[![license](https://img.shields.io/github/license/pipzic/offlap)](LICENSE)
 
-```console
-$ offlap server add box me@buildbox.example.com
-$ offlap run -- pytest -q
-offlap: run k7m2qa on box: pytest -q (sent 214 files, 1.9 MB)
-........................................................................ [100%]
-412 passed in 38.11s
-offlap: k7m2qa ok, 39s, memory up to 1.2 GB
-```
+**Run the tests and builds of your project on another machine, over SSH, as if they ran on your
+laptop.** Edit here, run there: no commit, no push, no CI pipeline.
+
+![offlap runs the tests on another machine and brings the result back](docs/demo.svg)
 
 - **Nothing to prepare.** You need SSH access to a Linux or macOS machine. No service, no root, no
-  registry, no CI pipeline. offlap brings its small helper along and keeps it in `~/.offlap`.
+  registry. offlap brings its small helper along and keeps it in `~/.offlap`.
 - **Your files as they are.** What git would commit now, with changes you have not committed. Only
   what the server does not have is sent.
 - **The run belongs to the server.** Close the laptop, change the network, come back tomorrow:
   the run goes on and its output, exit code and files wait for you.
 - **The answer is exact.** The exit code is the one of your command. If a limit or a failure of
   offlap ended the run, the code and the message say so.
+- **On the machine or in a container.** With the tools of the server, or in any image with Podman,
+  without root.
 - **Made for people and for AI agents.** An agent gets the last lines and the reason of a failure
   instead of megabytes, and can search the output later without running anything again.
 
+## Contents
+
+[Install](#install) · [Quick start](#quick-start) · [Commands](#commands) ·
+[Containers](#on-the-machine-itself-or-in-a-container) · [Several machines](#several-machines) ·
+[Project file](#project-file) · [Services, tunnels, data](#what-tests-need-around-them) ·
+[Exit codes](#exit-codes) · [AI agents](#ai-agents) · [How it works](#how-it-works) ·
+[Security](#security)
+
 ## Install
 
-Build it from source; Go 1.27 or newer is needed:
+With [Homebrew](https://brew.sh), on macOS and Linux:
 
 ```sh
-scripts/build.sh        # makes dist/offlap for this machine
+brew install pipzic/tap/offlap
 ```
 
-## Use
+Or take the archive for your system from the [releases](https://github.com/pipzic/offlap/releases)
+and put `offlap` into your `PATH`. Or build it, with Go 1.27 or newer: `scripts/build.sh` makes
+`dist/offlap`.
+
+Only the laptop needs offlap. The machine that runs things needs an SSH server and nothing else.
+
+## Quick start
+
+```sh
+offlap server add box me@buildbox.example.com   # what you would give to ssh
+offlap server list                              # what the machine can do
+
+cd my-project
+offlap run -- pytest -q                         # any command, on your files
+offlap init                                     # or give names to what you run often
+offlap run test
+```
+
+## Commands
 
 ```sh
 offlap run -- make test                      # a command, exactly as you wrote it
@@ -64,12 +89,14 @@ offlap run --image docker.io/library/debian:13 --platform linux/arm64 -- make
 ```
 
 Everything else is the same: files, output, exit codes, limits, results. offlap never switches from
-one way to the other by itself. If the server has no Podman, bring it once (on Linux with `crun`, also when Docker brought `runc`):
+one way to the other by itself. If the server has no Podman, bring it once:
 
 ```sh
 offlap doctor     # what the server has and what is missing; changes nothing
 offlap setup      # shows the commands, asks, runs them
 ```
+
+On Linux Podman has to work with `crun`; where Docker brought `runc`, `setup` adds it.
 
 A Mac server needs no setup for native runs. For containers Podman makes a virtual machine there;
 `offlap setup` does that too and gives it half of the memory. offlap works inside that machine as on
@@ -112,6 +139,8 @@ get = ["dist/*"]
 offlap run test
 offlap run test -- -k login     # more arguments for the command
 ```
+
+All settings with examples: `offlap help file`.
 
 `prepare` runs once and again only when the files it depends on change (`prepare_inputs`; by default
 the usual ones: `requirements*.txt`, `pyproject.toml`, `package-lock.json`, `go.sum`, …). Directories
@@ -159,9 +188,8 @@ looks like a secret. offlap says what it did not write and why. Nothing is ever 
 ### Limits and the queue
 
 Every run has a memory limit; unless you say otherwise it is half of what the machine can give, so
-two such runs work side by side. Runs whose limits fit
-together work at the same time, each in its own directory; the others wait in the order they came,
-and offlap says for whom. A run over its memory ends alone and says so.
+two such runs work side by side. Runs whose limits fit together work at the same time, each in its
+own directory; the others wait in the order they came, and offlap says for whom. A run over its memory ends alone and says so.
 
 ### Exit codes
 
@@ -182,7 +210,42 @@ A command may return one of these numbers itself. With `--json` the field `outco
 `silence`, `disk`, `stopped`, `lost` are the ends of a run; `wrong-call`, `no-connection`, `busy`,
 `interrupted` and `error` are offlap. Without `outcome` the run still goes on, see `state`.
 
-## Secrets
+## AI agents
+
+offlap notices when an AI agent calls it and then prints only the last lines and the result; `--json`
+gives the same as data. [`skills/offlap`](skills/offlap/SKILL.md) is a skill in the open
+[Agent Skills](https://agentskills.io) format, for Claude Code, Codex and others. Copy it to where your
+agent looks for skills, for example:
+
+```sh
+cp -R "$(brew --prefix offlap)/share/offlap/skills/offlap" ~/.claude/skills/
+```
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph laptop
+    cli[offlap]
+  end
+  subgraph server
+    helper[helper] --> queue[queue by memory]
+    queue --> prepare[prepare, once]
+    prepare --> command[your command]
+    command --> kept[(output, code, files)]
+  end
+  cli -- "changed files, over ssh" --> helper
+  kept -- "when you ask" --> cli
+```
+
+offlap calls the `ssh` of your system, so your keys, `~/.ssh/config` and jump hosts work as always. The
+first connection puts a helper of a few megabytes into `~/.offlap` on the server. Every run has a
+small process of its own there that holds the limits and writes the output to a file; no service
+stays when nothing runs. A broken connection is picked up where it stopped. Old runs, caches and
+images go by themselves after 14 days or when the disk gets full, and `offlap clean --all` removes
+everything at once.
+
+## Security
 
 Files whose names look like secrets (`.env`, `*.pem`, `*.key`, SSH keys like `id_work`, cloud
 credentials) stay on the laptop even when git tracks them; `--include` sends one you name. offlap
@@ -194,6 +257,15 @@ offlap runs your code on a machine you trust with it. It is not a sandbox. If ot
 accounts there: the port of a service is open to them while a native run goes, and on a Mac the port
 of a tunnel too. In containers both are closed to them, and on Linux a tunnel serves only you.
 
-## Licence
+Found a hole? Please report it as [SECURITY.md](SECURITY.md) says.
 
-Apache-2.0
+## Contributing
+
+Bug reports and ideas are welcome in the [issues](https://github.com/pipzic/offlap/issues);
+[CONTRIBUTING.md](CONTRIBUTING.md) tells how to build and test. What changed between versions is in
+the [changelog](CHANGELOG.md).
+
+## License
+
+[Apache-2.0](LICENSE). The libraries inside and their licenses: [NOTICE](NOTICE),
+[THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).

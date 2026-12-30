@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-30)
+
+The first release.
 
 - Runs on another Linux or macOS machine over ordinary SSH: files, output, exit code, results.
 - Runs belong to the server: they survive a lost connection and a closed laptop.
