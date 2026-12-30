@@ -14,8 +14,9 @@ go vet ./...
 go test ./...
 ```
 
-The end-to-end tests in `e2e` use this machine as the server, behind a stand-in for `ssh`. To run them
-against a real one, with its Podman when it has it:
+The end-to-end tests in `e2e` use this machine as the server, behind a stand-in for `ssh`. With Podman
+on it they also run containers; the images of Alpine and Redis stay for the next time. To run the tests
+against a real server:
 
 ```sh
 go test -c -o e2e.test ./e2e

@@ -5,11 +5,21 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-const image = "docker.io/library/alpine:3"
+// The official images from a place that does not count who pulls how often, as Docker Hub does.
+const (
+	image    = "public.ecr.aws/docker/library/alpine:3"
+	twoSided = "public.ecr.aws/docker/library/alpine:3.22" // for two architectures
+	redis    = "public.ecr.aws/docker/library/redis:8-alpine"
+)
+
+// Every box of the stand-in for ssh is a server of its own, but all have the Podman of this machine,
+// and the end of a test removes the images it brought.
+var podman sync.Mutex
 
 // newPodmanBox is a box whose server has Podman, or the test is skipped.
 func newPodmanBox(t *testing.T) *box {
@@ -20,6 +30,18 @@ func newPodmanBox(t *testing.T) *box {
 	}
 	if all[0].Can.Podman == "" {
 		t.Skip("the server has no Podman")
+	}
+	if !b.real {
+		podman.Lock()
+		for _, name := range []string{image, redis} { // what was there before offlap stays, so it is pulled once
+			if exec.Command("podman", "image", "exists", name).Run() != nil {
+				exec.Command("podman", "pull", "-q", name).Run()
+			}
+		}
+		t.Cleanup(func() {
+			b.offlap("clean", "--all", "--yes")
+			podman.Unlock()
+		})
 	}
 	return b
 }
@@ -198,14 +220,14 @@ func TestOtherArchitecture(t *testing.T) {
 	}
 	arch := all[0].Can.Emulates[0]
 	for range 2 {
-		a := b.ok("run", "--memory", "200M", "--platform", "linux/"+arch, "--image", image, "--", "uname", "-m")
+		a := b.ok("run", "--memory", "200M", "--platform", "linux/"+arch, "--image", twoSided, "--", "uname", "-m")
 		out, _ := exec.Command("uname", "-m").Output()
 		if a.out == string(out) && all[0].Can.Arch == arch || a.out == "" {
 			t.Errorf("%q", a.out)
 		}
 	}
 	// The usual architecture of the same image is still at hand.
-	if a := b.ok("run", "--memory", "200M", "--image", image, "--", "uname", "-m"); !strings.Contains(map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[all[0].Can.Arch], strings.TrimSpace(a.out)) {
+	if a := b.ok("run", "--memory", "200M", "--image", twoSided, "--", "uname", "-m"); !strings.Contains(map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[all[0].Can.Arch], strings.TrimSpace(a.out)) {
 		t.Errorf("%q", a.out)
 	}
 }

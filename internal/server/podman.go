@@ -199,7 +199,7 @@ func (p *podman) obtain(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	args := []string{"build", "--platform", platform, "-t", tag, "-f", file,
-		"--label", "offlap.project=" + spec.Project, "--security-opt", "label=disable"}
+		"--label", "offlap.home=" + string(p.home), "--security-opt", "label=disable"}
 	if !isSocket(getenv(userEnv(append(os.Environ(), p.login...)), "XDG_RUNTIME_DIR")+"/bus") && runtime.GOOS == "linux" {
 		// Without the D-Bus of the user the steps of a build cannot get their control groups.
 		args = append(args, "--isolation", "chroot")

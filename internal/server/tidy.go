@@ -234,7 +234,7 @@ func (h Home) cleanPodman(r wire.CleanRequest, reply *wire.CleanReply) {
 	if r.Project != "" {
 		ref = "localhost/offlap/" + strings.ToLower(r.Project)
 	}
-	for tag := range strings.FieldsSeq(output("podman", "images", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "reference="+ref)) {
+	for tag := range strings.FieldsSeq(output("podman", "images", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "reference="+ref, "--filter", "label=offlap.home="+string(h))) {
 		reply.What = append(reply.What, "image "+tag)
 		if !r.DryRun {
 			output("podman", "rmi", tag)

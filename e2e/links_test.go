@@ -127,12 +127,12 @@ func TestServices(t *testing.T) {
 	b.write("offlap.toml", `
 memory = "200M"
 [services.DB]
-image = "docker.io/library/redis:8-alpine"
+image = "`+redis+`"
 port = 6379
 tmpfs = ["/data"]
 memory = "200M"
 [tasks.test]
-image = "docker.io/library/redis:8-alpine"
+image = "`+redis+`"
 needs = ["DB"]
 run = "redis-cli -u redis://$DB set a 1; redis-cli -u $URL get a"
 env = {URL = "redis://${DB}/0"}
@@ -141,7 +141,7 @@ native = true
 needs = ["DB"]
 run = "bash ping.sh"
 [tasks.both]
-image = "docker.io/library/redis:8-alpine"
+image = "`+redis+`"
 needs = ["DB"]
 run = "redis-cli -u redis://$DB ping; wget -qO- http://$API/in"
 [tasks.broken]
