@@ -233,6 +233,7 @@ func (p *podman) pull(ctx context.Context, name, platform string) (id string, co
 		out, err := podmanOut("image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", name)
 		if id, arch, _ := strings.Cut(out, " "); err == nil && (platform == arch || strings.HasPrefix(platform, arch+"/")) {
 			p.home.usedImage(name, try > 0)
+			p.home.usedImage(id, try > 0) // it loses its name when the same one comes for another architecture
 			return id, 0, nil
 		}
 		if try == 3 {
