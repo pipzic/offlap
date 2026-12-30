@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -146,6 +147,25 @@ func (s Server) enter(ctx context.Context) (ses *wire.Session, need []string, er
 			return nil, nil, fmt.Errorf("%w with %s (%s): %s%s", ErrConnect, s.Name, s.Address, text, s.advice(text))
 		}
 	}
+}
+
+// Shell runs a script on the server with the terminal of the caller, as root when asked.
+func (s Server) Shell(ctx context.Context, script string, root bool) error {
+	text := base64.StdEncoding.EncodeToString([]byte(script))
+	line := `s="$(echo ` + text + ` | base64 -d)"; `
+	var extra []string
+	switch {
+	case !root:
+		line += `sh -c "$s"`
+	case Interactive():
+		extra = []string{"-t"}
+		line += `[ "$(id -u)" = 0 ] && exec sh -c "$s"; exec sudo sh -c "$s"`
+	default:
+		line += `[ "$(id -u)" = 0 ] && exec sh -c "$s"; exec sudo -n sh -c "$s"`
+	}
+	c := s.ssh(ctx, extra, line)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stderr, os.Stderr
+	return c.Run()
 }
 
 func (s Server) advice(text string) string {

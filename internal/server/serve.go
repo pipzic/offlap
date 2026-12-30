@@ -60,6 +60,8 @@ func (h Home) answer(st *wire.Stream) {
 		st.Answer(h.info(), nil)
 	case wire.List:
 		st.Answer(h.list(), nil)
+	case wire.Doctor:
+		st.Answer(h.doctor(), nil)
 	case wire.Have:
 		var q wire.HaveRequest
 		if err := json.Unmarshal(r.Params, &q); err != nil {

@@ -1,0 +1,148 @@
+package e2e
+
+import (
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+)
+
+const image = "docker.io/library/alpine:3"
+
+// newPodmanBox is a box whose server has Podman, or the test is skipped.
+func newPodmanBox(t *testing.T) *box {
+	b := newBox(t)
+	var all []struct{ Can struct{ Podman, OS string } }
+	if err := json.Unmarshal([]byte(b.ok("server", "list", "--json").out), &all); err != nil || len(all) != 1 {
+		t.Fatal(err)
+	}
+	if all[0].Can.Podman == "" {
+		t.Skip("the server has no Podman")
+	}
+	return b
+}
+
+// onServer runs a line on the server past offlap, to look at what offlap left there.
+func (b *box) onServer(line string) (string, error) {
+	a := b.offlap("run", "--memory", "64M", "--", "sh", "-c", line)
+	if a.code != 0 {
+		return a.out, fmt.Errorf("code %d: %s", a.code, a.err)
+	}
+	return a.out, nil
+}
+
+func TestContainer(t *testing.T) {
+	b := newPodmanBox(t)
+	b.env = append(b.env, "TOKEN=hidden-value-1")
+	a := b.want(6, "run", "--image", image, "--memory", "200M", "--secret", "TOKEN", "--env", "WHO=a b", "--get", "out", "--to", "../back", "--cache", "/root/.cache", "--",
+		"sh", "-c", `. /etc/os-release; echo "$ID $(pwd) $WHO $TOKEN $(cat a.txt)"; mkdir out; echo made > out/f; echo 1 >> /root/.cache/n; exit 6`)
+	if a.out != "alpine /work a b hidden-value-1 hello\n" {
+		t.Errorf("%q", a.out)
+	}
+	if b.read("../back/out/f") != "made\n" {
+		t.Error("no result")
+	}
+	// Files of the container belong to the user of the server, so the next run can change them.
+	if a := b.ok("run", "--", "sh", "-c", "[ ! -e out ] && echo clean"); a.out != "clean\n" {
+		t.Errorf("%q", a.out)
+	}
+	if a := b.ok("run", "--image", image, "--memory", "200M", "--cache", "/root/.cache", "--", "cat", "/root/.cache/n"); a.out != "1\n" {
+		t.Errorf("the cache is gone: %q", a.out)
+	}
+	c := b.command("run", "--image", image, "--memory", "200M", "--script", "-", "x y")
+	c.Stdin = strings.NewReader("echo \"$1\"; hostname > /dev/null; exit 3\n")
+	if out, _ := c.Output(); string(out) != "x y\n" || c.ProcessState.ExitCode() != 3 {
+		t.Errorf("a script: %d %q", c.ProcessState.ExitCode(), out)
+	}
+	r := b.json(122, "run", "--json", "--image", "docker.io/library/no-such-image-here:1", "--", "true")
+	if r.Outcome != "prepare-failed" || !strings.Contains(strings.Join(r.Tail, "\n"), "no-such-image-here") {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestContainerfile(t *testing.T) {
+	b := newPodmanBox(t)
+	mark := fmt.Sprint(time.Now().UnixNano())
+	b.write("Containerfile", "FROM "+image+"\nARG WHAT=none\nCOPY needed.txt /\nRUN echo building; adduser -D -u 1234 app; echo $WHAT > /what\nUSER app\nENTRYPOINT [\"false\"]\n")
+	b.write("needed.txt", mark)
+	b.write("offlap.toml", `
+containerfile = "Containerfile"
+memory = "400M"
+prepare = "mkdir -p .venv; echo prepared >> .venv/log"
+[build_args]
+WHAT = "it"
+[tasks.test]
+run = "cat /needed.txt; echo; cat /what .venv/log; id -u; echo x > made; mkdir -p d/e; ls -ld made | cut -c1-10"
+get = ["made", "d"]
+`)
+	want := mark + "\nit\nprepared\n1234\n-rw-r--r--\n"
+	a := b.ok("run", "test")
+	if a.out != want || !strings.Contains(a.err, "building") {
+		t.Errorf("first: %q\n%s", a.out, a.err)
+	}
+	b.write("other.txt", "not a part of the image")
+	a = b.ok("run", "test")
+	if a.out != want || strings.Contains(a.err, "building") {
+		t.Errorf("the image was built again: %q\n%s", a.out, a.err)
+	}
+	b.write("needed.txt", mark+"-new")
+	if a = b.ok("run", "test"); !strings.HasPrefix(a.out, mark+"-new\n") {
+		t.Errorf("a change was missed: %q", a.out)
+	}
+	b.write("Containerfile", "FROM "+image+"\nRUN echo problem >&2; exit 5\n")
+	r := b.json(122, "run", "test", "--json")
+	if r.Outcome != "prepare-failed" || !strings.Contains(strings.Join(r.Tail, "\n"), "problem") {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestContainerLimits(t *testing.T) {
+	b := newPodmanBox(t)
+	in := func(more ...string) []string { return append([]string{"run", "--json", "--image", image}, more...) }
+	r := b.json(123, in("--memory", "100M", "--", "sh", "-c", "echo start; tail /dev/zero; echo after")...)
+	if r.Outcome != "memory" || len(r.Tail) != 1 {
+		t.Errorf("memory: %+v", r)
+	}
+	r = b.json(123, in("--memory", "100M", "--time", "2s", "--", "sh", "-c", "trap '' TERM; while :; do echo x; sleep 0.5; done")...)
+	if r.Outcome != "time" {
+		t.Errorf("time: %+v", r)
+	}
+	name := fmt.Sprintf("61%d", time.Now().UnixNano()%1e6)
+	id := strings.TrimSpace(b.ok("run", "-d", "--memory", "100M", "--image", image, "--", "sh", "-c", "sleep "+name+" & echo up; sleep "+name).out)
+	b.until("the run works", func() bool { return strings.Contains(b.ok("logs", id).out, "up") })
+	b.ok("stop", id)
+	if out, err := b.onServer("ps -axww -o args | grep '[s]leep " + name + "' | grep -v 'sh -c' || true"); err != nil || out != "" {
+		t.Errorf("left: %q %v", out, err)
+	}
+	if out, _ := b.onServer("podman ps -a --format {{.Names}}"); strings.Contains(out, id) {
+		t.Errorf("a container is left: %s", out)
+	}
+}
+
+func TestOtherArchitecture(t *testing.T) {
+	b := newPodmanBox(t)
+	var all []struct {
+		Can struct {
+			Arch     string
+			Emulates []string
+		}
+	}
+	json.Unmarshal([]byte(b.ok("server", "list", "--json").out), &all)
+	if len(all[0].Can.Emulates) == 0 {
+		t.Skip("the server emulates nothing")
+	}
+	arch := all[0].Can.Emulates[0]
+	for range 2 {
+		a := b.ok("run", "--memory", "200M", "--platform", "linux/"+arch, "--image", image, "--", "uname", "-m")
+		out, _ := exec.Command("uname", "-m").Output()
+		if a.out == string(out) && all[0].Can.Arch == arch || a.out == "" {
+			t.Errorf("%q", a.out)
+		}
+	}
+	// The usual architecture of the same image is still at hand.
+	if a := b.ok("run", "--memory", "200M", "--image", image, "--", "uname", "-m"); !strings.Contains(map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[all[0].Can.Arch], strings.TrimSpace(a.out)) {
+		t.Errorf("%q", a.out)
+	}
+}

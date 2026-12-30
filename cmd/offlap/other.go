@@ -534,9 +534,7 @@ func cmdClean(ctx context.Context, args []string) (int, error) {
 		if !client.Interactive() {
 			return 0, plain(errors.New("nothing is removed yet; to remove it, repeat with --yes"))
 		}
-		fmt.Fprintf(os.Stderr, "offlap: remove this from %s? [y/N] ", s.Name)
-		answer, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		if a := strings.ToLower(strings.TrimSpace(answer)); a != "y" && a != "yes" {
+		if !confirm("remove this from " + s.Name + "?") {
 			return 0, plain(errors.New("nothing is removed"))
 		}
 	}

@@ -1,5 +1,6 @@
 // Package e2e runs the real offlap against a server. By default the server is this machine behind
-// a stand-in for ssh, which can also break the connection. With OFFLAP_TEST_ADDRESS it is a real one.
+// a stand-in for ssh, which can also break the connection. With OFFLAP_TEST_ADDRESS it is a real one
+// (and OFFLAP_TEST_SSH may name another ssh to reach it).
 package e2e
 
 import (
@@ -70,6 +71,9 @@ func newBox(t *testing.T) *box {
 	if b.real = address != ""; !b.real {
 		address = "me@test"
 		b.env = append(b.env, "OFFLAP_SSH="+fake, "OFFLAP_TEST_SERVER="+b.server, "OFFLAP_TEST_DOWN="+dir+"/down")
+	}
+	if ssh := os.Getenv("OFFLAP_TEST_SSH"); b.real && ssh != "" {
+		b.env = append(b.env, "OFFLAP_SSH="+ssh)
 	}
 	b.write("a.txt", "hello\n")
 	b.sh("git init -q && git add -A")

@@ -29,6 +29,7 @@ const (
 	Stop    = "stop"    // RunRequest -> Status
 	Get     = "get"     // GetRequest -> bytes
 	Clean   = "clean"   // CleanRequest -> CleanReply
+	Doctor  = "doctor"  // what a run may need and how to mend it
 )
 
 type Empty struct{}
@@ -240,4 +241,15 @@ type ServerInfo struct {
 	Limits    string   `json:"limits"` // how memory is limited: system or watch
 	Active    []Status `json:"active,omitempty"`
 	UsedBytes int64    `json:"used"` // what offlap keeps there
+}
+
+// Check is one thing a run may need. Fix is the command that brings it, empty when only a person
+// can; Root tells that the command needs an administrator.
+type Check struct {
+	Name     string `json:"name"`
+	OK       bool   `json:"ok"`
+	Optional bool   `json:"optional,omitempty"` // runs work without it, with less comfort
+	Text     string `json:"text"`
+	Fix      string `json:"fix,omitempty"`
+	Root     bool   `json:"root,omitempty"`
 }

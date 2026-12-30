@@ -19,6 +19,8 @@ Commands
   stop     stop a run with all its processes
   files    which files would be sent
   server   machines to run on and what they can do
+  doctor   check what a server has and what is missing
+  setup    bring what is missing: shows the commands and asks first
   clean    remove old runs, work directories and caches from a server
 
 RUN in a command is the name offlap prints at the start. Without it the last run of this project
@@ -120,6 +122,19 @@ offlap server list [--json]             machines and what each can do
 offlap server add NAME ADDRESS          ADDRESS is what you give to ssh: user@host, a name from
                                         ~/.ssh/config or ssh://user@host:port
 offlap server remove NAME
+`,
+	"doctor": `
+offlap doctor [--on NAME] [--json]
+
+Checks the connection and everything a run may need, and tells how to mend what is missing. Changes
+nothing. Code 1 when runs will not work.
+`,
+	"setup": `
+offlap setup [--on NAME] [--yes]
+
+Brings to the server what is missing, once: usually Podman, for runs in containers. Shows every
+command first and asks. Commands of an administrator go through sudo; it may ask for a password.
+Runs on the machine itself need no setup.
 `,
 	"clean": `
 offlap clean [--on NAME] [--all] [--dry-run] [--yes] [--json]

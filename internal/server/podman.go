@@ -263,6 +263,10 @@ func (p *podman) arguments(name, dir string, argv []string) (args, env []string)
 			args = append(args, "--cpus", fmt.Sprint(spec.CPUs))
 		}
 	}
+	if hasInit() {
+		// A shell as the first process of a container does not hear a request to end.
+		args = append(args, "--init")
+	}
 	if spec.Platform != "" {
 		args = append(args, "--platform", spec.Platform)
 	}
@@ -289,6 +293,16 @@ func (p *podman) arguments(name, dir string, argv []string) (args, env []string)
 		}
 	}
 	return slices.Concat(args, []string{p.image}, argv), env
+}
+
+// hasInit tells whether Podman has its small first process; on a Mac it is in the virtual machine.
+func hasInit() bool {
+	for _, f := range []string{"/usr/libexec/podman/catatonit", "/usr/lib/podman/catatonit", "/usr/libexec/catatonit/catatonit"} {
+		if _, err := os.Stat(f); err == nil {
+			return true
+		}
+	}
+	return runtime.GOOS == "darwin"
 }
 
 func stopper(name string) func(time.Duration) {

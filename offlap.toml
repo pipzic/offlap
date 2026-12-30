@@ -1,0 +1,11 @@
+# offlap tests and builds itself with offlap: offlap run test
+image  = "docker.io/library/golang:1.27"
+cache  = ["/go/pkg/mod", "/root/.cache/go-build"]
+memory = "2G"
+
+[tasks.test]
+run = "go vet ./... && go test ./..."
+
+[tasks.build]
+run = "scripts/build.sh --all"
+get = ["dist/offlap-*"]
