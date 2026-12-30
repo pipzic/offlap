@@ -12,3 +12,5 @@
 - A shell in the environment of a task.
 - Tasks in `offlap.toml`, an environment that is made once and used again.
 - Secrets stay on the laptop unless they are named, and never reach a command line, a log or a disk.
+- A project file is asked about once before it takes variables, files, addresses or the history.
+- Results never replace files of the project without `--overwrite` and never go into `.git`.

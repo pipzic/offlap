@@ -54,6 +54,7 @@ offlap logs --prepare       # when the environment was not made (code 122)
 | 123 | ended by a limit or a stop: the message says which; raise `--memory` or `--time` only with a reason |
 | 124 | the machine is busy: run without `--no-wait` to stand in the queue |
 | 125 | offlap failed: show the message to the user |
+| 130 | interrupted before there was a run: nothing was started |
 | other | the code of the command itself |
 
 Add `--json` to tell a code of the command from a code of offlap: see `outcome`.

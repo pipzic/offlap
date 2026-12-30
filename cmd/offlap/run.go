@@ -88,9 +88,6 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := agree(p); err != nil {
-		return 0, err
-	}
 	r, err := start(ctx, p, o, set, spec, secrets)
 	if err != nil {
 		return 0, err
@@ -113,8 +110,7 @@ func cmdRun(ctx context.Context, args []string) (int, error) {
 		extra = fmt.Sprintf(" (sent %s, %s)", count(r.sent.Files, "file"), size(r.sent.Bytes))
 	}
 	say("run %s on %s: %s%s", spec.ID, server.Name, spec.Name, extra)
-	v.project = p
-	v.tunnels = set.Tunnels
+	v.project, v.tunnels, v.get = p, set.Tunnels, append([]string{}, spec.Get...)
 	return v.follow(ctx, r.Link, spec.ID)
 }
 
@@ -127,6 +123,9 @@ type started struct {
 
 // start sends what the run needs and hands it to the server.
 func start(ctx context.Context, p *client.Project, o options, set client.Settings, spec wire.Spec, secrets map[string]string) (*started, error) {
+	if err := agree(p); err != nil {
+		return nil, err
+	}
 	server, err := pick(o.last("on"))
 	if err != nil {
 		return nil, err
@@ -164,13 +163,18 @@ func start(ctx context.Context, p *client.Project, o options, set client.Setting
 		spec.Data = append(spec.Data, d)
 	}
 	r := &started{Link: l}
-	for try := 0; ; try++ {
+	try := 0
+send:
+	for ; ; try++ {
 		list, err := client.List(p.Root, set.Include, set.Exclude, set.Git)
 		if err != nil {
 			return nil, plain(err)
 		}
 		if len(list.Secrets) > 0 && try == 0 {
 			say("not sent, they look like secrets: %s (send with --include)", few(list.Secrets, 5))
+			if set.Git {
+				say("but the history is sent, with those of them that were ever committed")
+			}
 		}
 		if len(list.Files) == 0 {
 			return nil, plain(errors.New("the project has no files to send"))
@@ -186,13 +190,29 @@ func start(ctx context.Context, p *client.Project, o options, set client.Setting
 		}
 	}
 	// Written down first: whatever happens to this process, the run can be found.
-	note := client.Record{ID: spec.ID, Server: server.Name, Address: server.Address, Inside: server.Inside, Root: p.Root, Name: spec.Name, Created: time.Now(), Tunnels: set.Tunnels}
-	client.Remember(note)
-	if err := l.Call(ctx, wire.Start, wire.StartRequest{Spec: spec, Secrets: secrets, NoWait: o.on("no-wait")}, &r.st); err != nil {
+	note := client.Record{ID: spec.ID, Server: server.Name, Address: server.Address, Inside: server.Inside, Root: p.Root, Name: spec.Name, Created: time.Now(), Tunnels: set.Tunnels, Get: spec.Get}
+	if err := client.Remember(note); err != nil {
+		return nil, err
+	}
+	// The server answers at once. An interruption now would leave a run nobody knows of, so it
+	// takes effect a few seconds later.
+	calm, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(5*time.Second, cancel) })()
+	if err := l.Call(calm, wire.Start, wire.StartRequest{Spec: spec, Secrets: secrets, NoWait: o.on("no-wait")}, &r.st); err != nil {
 		var refused *wire.Error
 		if errors.As(err, &refused) {
 			note.Refused = true
 			client.Remember(note)
+			if refused.Kind == wire.KindChanged && try < 3 {
+				try++ // somebody cleaned the server after the files came
+				goto send
+			}
+			return nil, err
+		}
+		say("nobody knows whether run %s has started; see: offlap wait %s", spec.ID, spec.ID)
+		if ctx.Err() != nil {
+			err = client.ErrConnect
 		}
 		return nil, err
 	}
@@ -380,6 +400,9 @@ func script(path string) (text, name string, err error) {
 		return string(data), "script", err
 	}
 	data, err := os.ReadFile(path)
+	if err == nil && len(strings.TrimSpace(string(data))) == 0 {
+		err = fmt.Errorf("--script %s: the file is empty", path)
+	}
 	return string(data), filepath.Base(path), err
 }
 
@@ -397,10 +420,7 @@ func cmdWait(ctx context.Context, args []string) (int, error) {
 		return 0, err
 	}
 	defer l.Close()
-	if r := client.Known(id); r != nil {
-		v.project, _ = client.FindProject(r.Root)
-		v.tunnels = r.Tunnels
-	}
+	v.recall(id)
 	return v.follow(ctx, l, id)
 }
 
@@ -411,11 +431,11 @@ func find(rest []string, o options) (*client.Link, string, error) {
 	}
 	var r *client.Record
 	if len(rest) == 0 || rest[0] == "last" {
-		root := ""
-		if p, err := here(); err == nil {
-			root = p.Root
+		p, err := here()
+		if err != nil {
+			return nil, "", err
 		}
-		if r = client.Last(root); r == nil {
+		if r = client.Last(p.Root); r == nil {
 			return nil, "", plain(errors.New("this project has no runs yet; see all with: offlap list --all"))
 		}
 	} else if r = client.Known(rest[0]); r == nil {

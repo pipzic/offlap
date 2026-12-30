@@ -88,3 +88,80 @@ func TestList(t *testing.T) {
 		t.Error("a change of the same size was missed")
 	}
 }
+
+func TestLooksSecret(t *testing.T) {
+	for p, want := range map[string]bool{"id_work": true, "x/ID_RSA": true, "id_map.go": false, ".ENV": true, ".env.example": false,
+		"gcp-credentials-prod.json": true, "client_secret_1.json": true, "a/.docker/config.json": true, "config.json": false,
+		"key.go": false, "Server.KEY": true, "putty.ppk": true} {
+		if looksSecret(p) != want {
+			t.Errorf("%s: %v", p, !want)
+		}
+	}
+}
+
+func TestIncludeThroughLink(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root, other := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(other, "private"), nil, 0o600)
+	os.WriteFile(filepath.Join(root, "a"), nil, 0o600)
+	os.Symlink(other, filepath.Join(root, "link"))
+	if l, err := List(root, []string{"link/private"}, nil, false); err == nil {
+		t.Errorf("a file outside the project was taken: %+v", l.Files)
+	}
+}
+
+func TestWishes(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, ProjectFile), []byte("git = true\ninclude = ['.env', \"a\\u001b[2Kb\"]\n[data]\nD = 'link'\n"), 0o600)
+	first, second := t.TempDir(), t.TempDir()
+	os.Symlink(first, filepath.Join(root, "link"))
+	wishes := func() string {
+		p, err := FindProject(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(p.Wishes(), "\n")
+	}
+	was := wishes()
+	real, _ := filepath.EvalSymlinks(first)
+	for _, want := range []string{"history", ".env", real} {
+		if !strings.Contains(was, want) {
+			t.Errorf("no %q in\n%s", want, was)
+		}
+	}
+	if strings.Contains(was, "\x1b") {
+		t.Errorf("a control character is shown: %q", was)
+	}
+	os.Remove(filepath.Join(root, "link"))
+	os.Symlink(second, filepath.Join(root, "link"))
+	if wishes() == was {
+		t.Error("the data are from another place and the wish is the same")
+	}
+}
+
+func TestGuarded(t *testing.T) {
+	root := t.TempDir()
+	for _, p := range []string{"tracked", "new", "ignored"} {
+		os.WriteFile(filepath.Join(root, p), nil, 0o600)
+	}
+	os.WriteFile(filepath.Join(root, ".gitignore"), []byte("ignored\n"), 0o600)
+	for _, args := range [][]string{{"init", "-q"}, {"add", "tracked"}} {
+		if out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("%s", out)
+		}
+	}
+	for _, named := range []bool{false, true} {
+		f, err := Guarded(root, named)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for p, want := range map[string]bool{"tracked": true, "Tracked": true, "new": !named, "ignored": false, "fresh": false, "x/.env": true} {
+			if f(p) != want {
+				t.Errorf("named %v, %s: %v", named, p, !want)
+			}
+		}
+	}
+	if f, err := Guarded(filepath.Join(root, "no", "such"), true); err != nil || f("tracked") {
+		t.Error("a directory that is not there: ", err)
+	}
+}

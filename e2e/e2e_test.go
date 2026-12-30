@@ -391,6 +391,18 @@ func TestStop(t *testing.T) {
 	}
 }
 
+func TestDaemon(t *testing.T) {
+	b := newBox(t)
+	if b.real {
+		t.Skip("needs a program that is only here")
+	}
+	name := fmt.Sprint("daemon", time.Now().UnixNano())
+	b.ok("run", "--", fake, "leave", name)
+	if out, _ := exec.Command("pgrep", "-f", "stay "+name).Output(); len(out) > 0 {
+		t.Error("a program that left its parent goes on after the run")
+	}
+}
+
 func TestResults(t *testing.T) {
 	b := newBox(t)
 	b.write("src.txt", "mine")
@@ -410,6 +422,29 @@ func TestResults(t *testing.T) {
 	b.ok("get", "--overwrite")
 	if b.read("src.txt") != "theirs\n" {
 		t.Error("get --overwrite")
+	}
+	// Whatever the command made, git of the laptop stays as it is.
+	a = b.ok("run", "--get", "**", "--", "sh", "-c", "mkdir -p .git/hooks deep/.GIT; echo x > .git/hooks/post-checkout; echo x > deep/.GIT/config; echo x > plain")
+	if b.read("plain") != "x\n" || b.read(".git/hooks/post-checkout")+b.read("deep/.GIT/config") != "" || !strings.Contains(a.err, "into .git") {
+		t.Errorf("results in .git: %s", a.err)
+	}
+}
+
+func TestInterrupted(t *testing.T) {
+	b := newBox(t)
+	if b.real {
+		t.Skip("needs the stand-in for ssh")
+	}
+	c := b.command("run", "--", "true")
+	var errs bytes.Buffer
+	c.Stderr = &errs
+	c.Env = append(b.env, "OFFLAP_TEST_DELAY=5000") // no answer comes in time
+	c.Start()
+	time.Sleep(time.Second)
+	c.Process.Signal(os.Interrupt)
+	c.Wait()
+	if c.ProcessState.ExitCode() != 130 || !strings.Contains(errs.String(), "interrupted") {
+		t.Errorf("code %d: %s", c.ProcessState.ExitCode(), errs.String())
 	}
 }
 
@@ -518,14 +553,20 @@ func TestLost(t *testing.T) {
 	if b.real {
 		t.Skip("kills the supervisor")
 	}
-	id := strings.TrimSpace(b.ok("run", "-d", "--", "sh", "-c", "echo before; sleep 14").out)
+	id := strings.TrimSpace(b.ok("run", "-d", "--", "sh", "-c", "echo before; while :; do echo lost >> made; sleep 0.2; done").out)
 	b.until("the run works", func() bool { return strings.Contains(b.ok("logs", id).out, "before") })
 	exec.Command("pkill", "-KILL", "-f", "supervise "+id).Run()
 	r := b.json(123, "wait", id, "--json")
 	if r.Outcome != "lost" || len(r.Tail) != 1 {
 		t.Errorf("%+v", r)
 	}
-	time.Sleep(3 * time.Second)
+	// What the lost run left does not work on beside the next one.
+	if a := b.ok("run", "--", "sh", "-c", "sleep 1; ls"); strings.Contains(a.out, "made") {
+		t.Errorf("the lost command still works: %s", a.out)
+	}
+	if out, _ := exec.Command("sh", "-c", "ps -axww -o args | grep '[e]cho lost'").Output(); len(out) > 0 {
+		t.Errorf("left: %s", out)
+	}
 }
 
 func TestClean(t *testing.T) {
@@ -580,4 +621,14 @@ func TestShell(t *testing.T) {
 		t.Errorf("%q", out.String())
 	}
 	b.until("the run ends with the shell", func() bool { return b.json(0, "show", "--json").State == "done" })
+	// A shell asks for the same consent as a run.
+	b.write("offlap.toml", "secrets = ['HOME']\n")
+	c = exec.Command("script", args[:len(args)-1]...)
+	if runtime.GOOS == "linux" {
+		c = exec.Command("script", "-qec", bin+" shell", "/dev/null")
+	}
+	c.Dir, c.Env, c.Stdin = b.dir, b.env, strings.NewReader("n\n")
+	if out, _ := c.CombinedOutput(); !strings.Contains(string(out), "HOME of this laptop") || !strings.Contains(string(out), "nothing was started") {
+		t.Errorf("no question: %s", out)
+	}
 }

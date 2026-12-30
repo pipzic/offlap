@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -161,15 +162,31 @@ type Record struct {
 	Created time.Time `json:"created"`
 	// Where the tunnels of the run lead. The server is not asked: it must not choose what to open here.
 	Tunnels map[string]string `json:"tunnels,omitempty"`
+	Get     []string          `json:"get,omitempty"`     // results that were asked for
 	Refused bool              `json:"refused,omitempty"` // the server did not take it
 }
 
 func recordsPath() string { return filepath.Join(stateDir(), "runs.jsonl") }
 
-func Remember(r Record) error {
+// Alone calls f while no other offlap on this laptop changes the servers or the records.
+func Alone(f func() error) error {
 	if err := os.MkdirAll(stateDir(), 0o700); err != nil {
 		return err
 	}
+	l, err := os.OpenFile(filepath.Join(stateDir(), "lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	if err := syscall.Flock(int(l.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	return f()
+}
+
+func Remember(r Record) error { return Alone(func() error { return remember(r) }) }
+
+func remember(r Record) error {
 	if old := Records(); len(old) > 1000 {
 		var b bytes.Buffer
 		for _, r := range old[len(old)-500:] {

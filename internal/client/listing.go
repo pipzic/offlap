@@ -21,13 +21,21 @@ import (
 
 // Files that hold secrets are not sent even when git tracks them, unless `include` names them.
 var secret = files.NewGlobs([]string{
-	".env", ".env.*", "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.token",
+	".env", ".env.*", "*.pem", "*.key", "*.ppk", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.token",
 	"id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".netrc", ".npmrc", ".pypirc", ".git-credentials",
-	"credentials.json", "*-credentials.json", "service-account*.json", "*.tfstate", "*.tfstate.*",
-	".aws", ".ssh", ".kube", ".docker/config.json",
+	"*credentials*.json", "client_secret*.json", "service-account*.json", "*.tfstate", "*.tfstate.*",
+	".aws", ".ssh", ".kube", "kubeconfig", "*.kubeconfig", "**/.docker/config.json",
 })
 
 var notSecret = files.NewGlobs([]string{".env.example", ".env.sample", ".env.template", ".env.dist", "*.pub"})
+
+// looksSecret looks at the name of a file. A key of SSH can have any name after "id_".
+func looksSecret(p string) bool {
+	p = strings.ToLower(p)
+	name := p[strings.LastIndexByte(p, '/')+1:]
+	key := strings.HasPrefix(name, "id_") && !strings.Contains(name, ".")
+	return (key || secret.Match(p)) && !notSecret.Match(p)
+}
 
 // Files that only make sense on the machine that made them. Sent only when git tracks them.
 var local = files.NewGlobs([]string{
@@ -73,14 +81,14 @@ func List(root string, include, exclude []string, history bool) (*Listing, error
 		case in.Match(p):
 			add(p)
 		case out.Match(p):
-		case secret.Match(p) && !notSecret.Match(p):
+		case looksSecret(p):
 			l.Secrets = append(l.Secrets, p)
 		default:
 			add(p)
 		}
 	}
 	for _, p := range others {
-		if in.Match(p) || !out.Match(p) && !local.Match(p) && (!secret.Match(p) || notSecret.Match(p)) {
+		if in.Match(p) || !out.Match(p) && !local.Match(p) && !looksSecret(p) {
 			add(p)
 		}
 	}
@@ -108,6 +116,11 @@ func included(root string, include []string) ([]string, error) {
 		p = strings.TrimSuffix(strings.TrimPrefix(p, "./"), "/")
 		if !filepath.IsLocal(p) {
 			return nil, fmt.Errorf("include: %q is outside the project; files from other places go through `data`", p)
+		}
+		for d := filepath.Dir(p); d != "."; d = filepath.Dir(d) {
+			if st, err := os.Lstat(filepath.Join(root, d)); err == nil && st.Mode()&fs.ModeSymlink != 0 {
+				return nil, fmt.Errorf("include: %q goes through the link %q; name the place it leads to", p, d)
+			}
 		}
 		err := filepath.WalkDir(filepath.Join(root, p), func(q string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() {
@@ -337,4 +350,30 @@ func writeFile(path string, data []byte) error {
 		return err
 	}
 	return os.Rename(f.Name(), path)
+}
+
+// Guarded tells which files in dir a result must not replace: those of the project and those that
+// look like secrets. In a directory the caller named only what git tracks belongs to a project.
+func Guarded(dir string, named bool) (func(path string) bool, error) {
+	mine := map[string]bool{}
+	if st, err := os.Stat(dir); err == nil && st.IsDir() {
+		inside := true
+		if named {
+			_, err := git(dir, "rev-parse", "--git-dir")
+			inside = err == nil
+		}
+		if inside {
+			tracked, others, err := gitFiles(dir)
+			if err != nil {
+				return nil, err
+			}
+			if named {
+				others = nil
+			}
+			for _, p := range append(tracked, others...) {
+				mine[strings.ToLower(p)] = true // two spellings can be one file
+			}
+		}
+	}
+	return func(p string) bool { return mine[strings.ToLower(p)] || looksSecret(p) }, nil
 }

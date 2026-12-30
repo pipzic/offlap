@@ -232,6 +232,9 @@ func cmdLogs(ctx context.Context, args []string) (int, error) {
 	if _, err := regexp.Compile(q.Grep); err != nil {
 		return 0, usagef("--grep: %v", err)
 	}
+	if q.Grep != "" && q.Follow {
+		return 0, usagef("--grep looks through the output there is, --follow waits for more: choose one")
+	}
 	limited := agent() && q.Tail == 0 && !o.on("all") && !o.on("from") && !q.Follow
 	if limited {
 		q.Tail = agentLines
@@ -289,9 +292,7 @@ func cmdGet(ctx context.Context, args []string) (int, error) {
 		return 0, plain(fmt.Errorf("%s has no results; name them when you start a run: --get 'dist/*'", id))
 	}
 	v := &view{to: o.last("to"), overwrite: o.on("overwrite")}
-	if r := client.Known(id); r != nil {
-		v.project, _ = client.FindProject(r.Root)
-	}
+	v.recall(id)
 	got, err := v.fetch(ctx, l, &st)
 	if o.on("json") {
 		if e := printJSON(got); e != nil {
@@ -401,8 +402,7 @@ func cmdServer(ctx context.Context, args []string) (int, error) {
 			return exitConnect, nil
 		}
 		found[0].System = found[0].Can.OS
-		cfg.Servers[name] = found[0].Server
-		if err := cfg.Save(); err != nil {
+		if err := change(func(all map[string]client.Server) { all[name] = found[0].Server }); err != nil {
 			return 0, err
 		}
 		if o.on("json") {
@@ -413,11 +413,25 @@ func cmdServer(ctx context.Context, args []string) (int, error) {
 		if _, ok := cfg.Servers[rest[1]]; !ok {
 			return 0, plain(fmt.Errorf("there is no server %q", rest[1]))
 		}
-		delete(cfg.Servers, rest[1])
+		if err := change(func(all map[string]client.Server) { delete(all, rest[1]) }); err != nil {
+			return 0, err
+		}
 		say("%s is forgotten; what offlap keeps there stays, see: offlap help clean", rest[1])
-		return 0, cfg.Save()
+		return 0, nil
 	}
 	return 0, usagef("unknown call")
+}
+
+// change writes the servers down anew: another offlap may have changed them since they were read.
+func change(f func(map[string]client.Server)) error {
+	return client.Alone(func() error {
+		cfg, err := client.LoadConfig()
+		if err != nil {
+			return err
+		}
+		f(cfg.Servers)
+		return cfg.Save()
+	})
 }
 
 type serverAnswer struct {

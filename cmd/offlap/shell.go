@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,7 +23,7 @@ func cmdShell(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	name := "shell"
+	name, task := "shell", p
 	switch {
 	case len(rest) > 1:
 		return 0, usagef("shell takes the name of one task and no command")
@@ -31,12 +32,15 @@ func cmdShell(ctx context.Context, args []string) (int, error) {
 		if !ok {
 			return 0, plain(fmt.Errorf("there is no task %q; tasks: %s", rest[0], strings.Join(p.TaskNames(), ", ")))
 		}
-		p.Settings, name = p.Settings.With(t), "shell of "+rest[0]
+		// A copy: the consent is about the file as it is.
+		in := *p
+		in.Settings, name = p.Settings.With(t), "shell of "+rest[0]
+		task = &in
 	}
 	if !client.Interactive() {
 		return 0, plain(errors.New("a shell needs a terminal; to look around without one: offlap run -- COMMAND"))
 	}
-	set, spec, secrets, err := describe(p, o, "", []string{"shell"})
+	set, spec, secrets, err := describe(task, o, "", []string{"shell"})
 	if err != nil {
 		return 0, err
 	}
@@ -71,7 +75,14 @@ func cmdShell(ctx context.Context, args []string) (int, error) {
 		return 0, err
 	}
 	time.Sleep(300 * time.Millisecond) // the command is only starting
-	r.Server.Attach(ctx, spec.ID)
+	err = r.Server.Attach(ctx, spec.ID)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() != 255 {
+		return 0, nil // the shell ended with the code of its last command, which means nothing
+	}
+	if err != nil && ctx.Err() == nil {
+		return 0, fmt.Errorf("%w: the shell ended: %v", client.ErrConnect, err)
+	}
 	return 0, nil
 }
 
@@ -136,7 +147,7 @@ func cmdInit(_ context.Context, args []string) (int, error) {
 		return 0, err
 	}
 	path := filepath.Join(p.Root, client.ProjectFile)
-	if _, err := os.Stat(path); err == nil {
+	if _, err := os.Lstat(path); err == nil {
 		return 0, plain(fmt.Errorf("%s is there already", path))
 	}
 	text := "# How to run this project on another machine: https://github.com/pipzic/offlap\n"
@@ -153,7 +164,12 @@ func cmdInit(_ context.Context, args []string) (int, error) {
 			break
 		}
 	}
-	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return 0, plain(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(text); err != nil {
 		return 0, err
 	}
 	fmt.Print(text)

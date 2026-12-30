@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +26,19 @@ type view struct {
 	overwrite   bool
 	project     *client.Project
 	tunnels     map[string]string
+	get         []string
+}
+
+// recall finds what this laptop remembers of a run. A run of another laptop belongs to the project
+// where the caller stands.
+func (v *view) recall(id string) {
+	r := client.Known(id)
+	if r == nil {
+		v.project, _ = here()
+		return
+	}
+	v.project, _ = client.FindProject(r.Root)
+	v.tunnels, v.get = r.Tunnels, append([]string{}, r.Get...)
 }
 
 // agent tells that an AI agent called: it needs the end of the output, not all of it.
@@ -133,6 +145,7 @@ func exitCode(st *wire.Status) int {
 
 // follow shows the run until it ends or the caller has waited enough.
 func (v *view) follow(ctx context.Context, l *client.Link, id string) (int, error) {
+	whole := ctx
 	if v.wait > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, v.wait)
@@ -184,7 +197,7 @@ func (v *view) follow(ctx context.Context, l *client.Link, id string) (int, erro
 		}
 		return v.leave(l, id, st), nil
 	}
-	return v.finish(ctx, l, st)
+	return v.finish(whole, l, st)
 }
 
 // leave says how to come back to a run that goes on.
@@ -286,33 +299,40 @@ func (v *view) finish(ctx context.Context, l *client.Link, st *wire.Status) (int
 			say("all output (%s): offlap logs %s, a search in it: offlap logs %s --grep REGEXP", size(st.LogSize), st.Spec.ID, st.Spec.ID)
 		}
 	}
+	if errors.Is(gotErr, context.Canceled) {
+		say("interrupted, not all results came; bring them with: offlap get %s", st.Spec.ID)
+		return code, nil
+	}
 	if gotErr != nil {
 		return 0, fmt.Errorf("the run is over, but its results did not come: %w; try again: offlap get %s", gotErr, st.Spec.ID)
 	}
 	return code, nil
 }
 
+// target is where the results go, empty when nobody knows.
 func (v *view) target() string {
-	switch {
-	case v.to != "":
-		return v.to
-	case v.project != nil:
+	if v.to == "" && v.project != nil {
 		return v.project.Root
 	}
-	return "."
+	return v.to
 }
 
 func (v *view) fetch(ctx context.Context, l *client.Link, st *wire.Status) ([]client.Fetched, error) {
-	source := func(string) bool { return false }
-	if v.to == "" && v.project != nil {
-		if list, err := client.List(v.project.Root, v.project.Include, v.project.Exclude, false); err == nil {
-			source = func(path string) bool {
-				_, ok := slices.BinarySearchFunc(list.Files, path, func(f wire.File, p string) int { return strings.Compare(f.Path, p) })
-				return ok
-			}
+	if v.target() == "" {
+		var left []client.Fetched
+		for _, f := range st.Results {
+			left = append(left, client.Fetched{Path: f.Path, Size: f.Size, Hash: f.Hash, Left: "the project is not here; name a directory with --to"})
+		}
+		return left, nil
+	}
+	take := client.Take{Get: v.get}
+	if !v.overwrite {
+		var err error
+		if take.Guarded, err = client.Guarded(v.target(), v.to != ""); err != nil {
+			return nil, err
 		}
 	}
-	return l.Fetch(ctx, st.Spec.ID, v.target(), st.Results, source, v.overwrite)
+	return l.Fetch(ctx, st.Spec.ID, v.target(), st.Results, take)
 }
 
 // summary says in one line how the run ended.

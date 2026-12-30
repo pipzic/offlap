@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/pipzic/offlap/internal/files"
 )
@@ -47,7 +49,7 @@ func ListData(path string) (root, file string, list files.Manifest, err error) {
 			return err
 		}
 		rel, _ := filepath.Rel(path, p)
-		hidden := rel != "." && (secret.Match(rel) && !notSecret.Match(rel) || tokens.Match(rel) || d.Name() == ".DS_Store")
+		hidden := rel != "." && (looksSecret(rel) || tokens.Match(rel) || d.Name() == ".DS_Store")
 		if d.IsDir() {
 			if hidden {
 				return fs.SkipDir
@@ -120,7 +122,17 @@ func (p *Project) Wishes() []string {
 			all = append(all, fmt.Sprintf("connect the command with %s from this laptop (%s)", at, name))
 		}
 		for name, path := range s.Data {
+			// The place itself, not only its name in the file: a link can lead elsewhere tomorrow.
+			if real, err := filepath.EvalSymlinks(home(path)); err == nil {
+				path = real
+			}
 			all = append(all, fmt.Sprintf("send %s to the server (%s)", path, name))
+		}
+		for _, pattern := range s.Include {
+			all = append(all, fmt.Sprintf("send %s from the project, also what git ignores or what looks like a secret", pattern))
+		}
+		if s.Git {
+			all = append(all, "send the whole history of the repository, with every file that was ever in it")
 		}
 		for _, name := range s.Secrets {
 			all = append(all, fmt.Sprintf("give the command the variable %s of this laptop", name))
@@ -129,6 +141,12 @@ func (p *Project) Wishes() []string {
 	see(p.Settings)
 	for _, t := range p.Tasks {
 		see(t)
+	}
+	for i, w := range all {
+		// Nothing in the file may hide a line of this list on the screen.
+		if strings.ContainsFunc(w, func(r rune) bool { return !unicode.IsPrint(r) }) {
+			all[i] = strconv.Quote(w)
+		}
 	}
 	sort.Strings(all)
 	return slices.Compact(all)

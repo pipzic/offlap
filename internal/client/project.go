@@ -134,6 +134,17 @@ func (p *Project) read() error {
 		p.Name = f.Name
 	}
 	p.Settings, p.Tasks, p.Services = f.Settings, f.Tasks, f.Services
+	rooted := func(s Settings) {
+		for name, at := range s.Data {
+			if !filepath.IsAbs(at) && !strings.HasPrefix(at, "~/") {
+				s.Data[name] = filepath.Join(p.Root, at)
+			}
+		}
+	}
+	rooted(p.Settings)
+	for _, t := range p.Tasks {
+		rooted(t)
+	}
 	for name, s := range p.Services {
 		if s.Image == "" || s.Port < 1 || s.Port > 65535 || !variable.MatchString(name) {
 			return fmt.Errorf("%s: service %q needs `image`, `port` and a name fit for a variable", path, name)

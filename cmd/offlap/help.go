@@ -33,7 +33,7 @@ Exit codes: the one of your command, or
   119 wrong call           120 no connection, a started run goes on
   121 still running        122 the environment was not made
   123 ended by a limit, by "stop" or by a restart of the server
-  124 the server is busy   125 offlap itself failed
+  124 the server is busy   125 offlap itself failed   130 interrupted before there was a run
 `,
 	"run": `
 offlap run [flags] -- COMMAND [ARGUMENTS]     run a command in the project directory
@@ -70,7 +70,7 @@ What it gets
 What comes back
   --get PATTERN        files to bring back, for example 'dist/*.whl'
   --to DIR             put them here and not into the project
-  --overwrite          may replace files of the project
+  --overwrite          may replace files of the project and those that look like secrets
 
 Limits
   --memory 4G  --cpus 8  --time 30m  --silence 10m (no output for so long)

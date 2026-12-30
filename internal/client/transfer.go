@@ -1,12 +1,14 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/pipzic/offlap/internal/files"
@@ -111,9 +113,25 @@ type Fetched struct {
 	Left string `json:"left,omitempty"` // why it was not written
 }
 
-// Fetch writes the results of a run into dir. Files of the project itself are not replaced unless
-// overwrite is set: source tells which paths those are.
-func (l *Link) Fetch(ctx context.Context, id, dir string, results []wire.File, source func(string) bool, overwrite bool) ([]Fetched, error) {
+// Take says which results may be written.
+type Take struct {
+	Get     []string               // what the caller asked for; nil when this laptop does not know
+	Guarded func(path string) bool // what must not be replaced; nil: everything may be
+}
+
+// ofGit tells that a path belongs to git itself. A hook or a setting written there would be a
+// program that runs on the laptop.
+func ofGit(p string) bool {
+	for part := range strings.SplitSeq(p, "/") {
+		if strings.EqualFold(part, ".git") {
+			return true
+		}
+	}
+	return false
+}
+
+// Fetch writes the results of a run into dir.
+func (l *Link) Fetch(ctx context.Context, id, dir string, results []wire.File, take Take) ([]Fetched, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -126,12 +144,22 @@ func (l *Link) Fetch(ctx context.Context, id, dir string, results []wire.File, s
 	var all []Fetched
 	for _, f := range results {
 		got := Fetched{Path: f.Path, Size: f.Size, Hash: f.Hash}
+		if ofGit(f.Path) {
+			got.Left = "nothing is written into .git"
+			all = append(all, got)
+			continue
+		}
+		if take.Get != nil && !files.Rooted(take.Get).Match(f.Path) {
+			got.Left = "nobody asked for it"
+			all = append(all, got)
+			continue
+		}
 		if old, err := files.Describe(filepath.Join(dir, f.Path), f.Path); err == nil && old != nil {
 			if old.Hash == f.Hash && old.Link == f.Link {
 				all = append(all, got)
 				continue
 			}
-			if source(f.Path) && !overwrite {
+			if take.Guarded != nil && take.Guarded(f.Path) {
 				got.Left = "it is a file of the project; use --overwrite or --to"
 				all = append(all, got)
 				continue
@@ -153,8 +181,8 @@ func (l *Link) fetch(ctx context.Context, id string, root *os.Root, f wire.File)
 		root.Remove(f.Path)
 		return root.Symlink(f.Link, f.Path)
 	}
-	tmp := f.Path + ".offlap-part"
-	out, err := root.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o600)
+	tmp := f.Path + ".offlap-" + randomName(6) // somebody else may wait for the same run
+	out, err := root.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -200,15 +228,38 @@ func (l *Link) fetch(ctx context.Context, id string, root *os.Root, f wire.File)
 // Follow copies the output of a run to out from the offset and returns where it stopped. It ends
 // with the run.
 func (l *Link) Follow(ctx context.Context, q wire.LogsRequest, out io.Writer) (int64, error) {
+	if q.Grep != "" || q.Tail > 0 && !q.Follow {
+		// A repeated answer begins from its start, so only a whole one is shown.
+		var whole bytes.Buffer
+		err := l.Do(ctx, func(s *wire.Session) error {
+			whole.Reset()
+			st, err := s.Open(wire.Logs, q)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			if err := st.Result(nil); err != nil {
+				return err
+			}
+			_, err = whole.ReadFrom(st)
+			return err
+		})
+		if err == nil {
+			_, err = whole.WriteTo(out)
+		}
+		return 0, err
+	}
 	err := l.Do(ctx, func(s *wire.Session) error {
 		st, err := s.Open(wire.Logs, q)
 		if err != nil {
 			return err
 		}
 		defer st.Close()
-		if err := st.Result(nil); err != nil {
+		var from wire.LogsReply
+		if err := st.Result(&from); err != nil {
 			return err
 		}
+		q.Offset, q.Tail = from.At, 0
 		buf := make([]byte, 32<<10)
 		for {
 			n, err := st.Read(buf)

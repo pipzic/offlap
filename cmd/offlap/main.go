@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"syscall"
+	"unicode"
 
 	"github.com/pipzic/offlap/internal/client"
 	"github.com/pipzic/offlap/internal/wire"
@@ -25,6 +26,7 @@ const (
 	exitEnded   = 123 // the run was ended: memory, time, silence, disk, by request, restart
 	exitBusy    = 124 // the server is busy and --no-wait was given
 	exitBroken  = 125 // offlap itself failed
+	exitBreak   = 130 // Ctrl-C before there was a run
 )
 
 // version is set by scripts/build.sh.
@@ -40,10 +42,24 @@ func versionText() string {
 	return "dev"
 }
 
-func say(format string, a ...any) { fmt.Fprintf(os.Stderr, "offlap: "+format+"\n", a...) }
+func say(format string, a ...any) {
+	fmt.Fprintln(os.Stderr, "offlap: "+strings.Map(harmless, fmt.Sprintf(format, a...)))
+}
+
+// harmless takes away what could redraw the screen: names and messages come from other places.
+func harmless(r rune) rune {
+	if unicode.IsPrint(r) || r == '\n' || r == '\t' {
+		return r
+	}
+	return '?'
+}
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	stops := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) { // as under nohup
+		stops = append(stops, syscall.SIGHUP)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), stops...)
 	defer stop()
 	args := os.Args[1:]
 	if len(args) == 0 {
@@ -91,7 +107,8 @@ func report(name string, err error) int {
 		say("%v; see: offlap help %s", err, name)
 		return exitUsage
 	case errors.Is(err, context.Canceled):
-		return exitWaiting
+		say("interrupted")
+		return exitBreak
 	}
 	say("%v", err)
 	switch {

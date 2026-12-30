@@ -41,6 +41,7 @@ const inside = `PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/opt/podman/bin:$HO
 	`command -v podman >/dev/null || no "Podman is not installed on this Mac; see: offlap doctor"; ` +
 	`s="$(m)" || no "Podman has no virtual machine on this Mac yet; see: offlap setup"; ` +
 	`case "$s" in running*) ;; *) %s podman machine start >/dev/null 2>&1; s="$(m)"; ` +
+	`for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do case "$s" in starting*) sleep 3; s="$(m)";; *) break;; esac; done; ` +
 	`case "$s" in running*) ;; *) no "the virtual machine of Podman does not start; try there: podman machine start";; esac;; esac; ` +
 	`set -- $s; at="$3@127.0.0.1"; o="-i $4 -p $2 -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"; `
 
@@ -60,7 +61,7 @@ func (s Server) wrap(extra []string, script string) string {
 	if s.Asleep {
 		wake = asleep
 	}
-	return fmt.Sprintf(inside, wake) + fmt.Sprintf(awake, coded(fmt.Sprintf(place+`exec "$h/helper-%s" awake`, helpers.Version()))) +
+	return fmt.Sprintf(inside, wake) + fmt.Sprintf(awake, coded(fmt.Sprintf(place+`exec "$h/offlap-helper-%s" awake`, helpers.Version()))) +
 		`exec ssh ` + strings.Join(extra, " ") + ` $o "$at" "$(echo ` + coded(script) + ` | base64 -d)"`
 }
 
@@ -92,12 +93,12 @@ func (s Server) ssh(ctx context.Context, extra []string, script string) *exec.Cm
 const (
 	place = `h="${OFFLAP_HOME:-$HOME/.offlap}/bin"; `
 
-	enter = place + `if [ -x "$h/helper-%[1]s" ]; then exec "$h/helper-%[1]s" serve; fi; ` +
+	enter = place + `if [ -x "$h/offlap-helper-%[1]s" ]; then exec "$h/offlap-helper-%[1]s" serve; fi; ` +
 		`echo "` + wire.Need + ` $(uname -s) $(uname -m) $(sysctl -n hw.optional.arm64 2>/dev/null)"`
 
 	deliver = place + `set -e; umask 077; mkdir -p "$h"; t="$h/.new.$$"; trap "rm -f \"$t\"" EXIT; cat > "$t"; ` +
 		`[ $(($(wc -c < "$t"))) -eq %[2]d ] || { echo "the helper arrived in part" >&2; exit 1; }; ` +
-		`chmod 700 "$t"; mv -f "$t" "$h/helper-%[1]s"`
+		`chmod 700 "$t"; mv -f "$t" "$h/offlap-helper-%[1]s"`
 )
 
 // ErrConnect is a failure to reach the server that a repeat will hardly mend.
@@ -152,7 +153,11 @@ func (s Server) enter(ctx context.Context) (ses *wire.Session, need []string, er
 	}
 	conn := &sshConn{Reader: bufio.NewReaderSize(out, 64<<10), WriteCloser: in, cmd: cmd}
 	// A server that accepts the connection and then keeps silent.
-	timer := time.AfterFunc(45*time.Second, func() {
+	patience := 45 * time.Second
+	if s.Inside {
+		patience = 3 * time.Minute // the virtual machine may have to start first
+	}
+	timer := time.AfterFunc(patience, func() {
 		if !Interactive() {
 			cmd.Process.Kill()
 		}
@@ -212,7 +217,7 @@ func (s Server) Shell(ctx context.Context, script string, root bool) error {
 
 // Attach gives the terminal to the shell of a run.
 func (s Server) Attach(ctx context.Context, id string) error {
-	c := s.ssh(ctx, []string{"-tt"}, place+`exec "$h/helper-`+helpers.Version()+`" attach `+id)
+	c := s.ssh(ctx, []string{"-tt"}, place+`exec "$h/offlap-helper-`+helpers.Version()+`" attach `+id)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return c.Run()
 }
@@ -340,7 +345,7 @@ func (l *Link) Do(ctx context.Context, f func(*wire.Session) error) error {
 			down, ever, pause = false, true, time.Second
 			err = f(ses)
 		}
-		if ctx.Err() != nil {
+		if err != nil && ctx.Err() != nil {
 			return ctx.Err()
 		}
 		// At the first contact a refusal is an answer, later it is a part of a bad connection.

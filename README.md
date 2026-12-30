@@ -142,14 +142,23 @@ MODELS = "~/models"                 # big files outside the project, sent once
 The command finds the addresses and the place of the data in the variables `DB`, `API` and
 `MODELS`, and `${DB}` works in the values of `env`. The same on the command line:
 `--tunnel API=localhost:8080`, `--data MODELS=~/models`. A run with a tunnel needs the laptop until
-its end, and offlap says so. `--git` or `git = true` sends the history of the repository too.
+its end, and offlap says so. `--git` or `git = true` sends the history of the repository too, with
+everything that was ever committed.
 
-A project file can come from a stranger. What it asks from your laptop (variables, files, addresses)
-works only after you agreed once, with `offlap allow`.
+A project file can come from a stranger. What it asks from your laptop (variables, files that would
+stay there, addresses, the history) works only after you agreed once, with `offlap allow`; when the
+file asks for something else, offlap asks again.
+
+### Results
+
+`get` names what comes back, into the project or into the directory of `--to`. Without `--overwrite`
+your own files stay as they are: what git tracks or would add, and what looks like a secret. offlap
+says what it did not write and why. Nothing is ever written into `.git`.
 
 ### Limits and the queue
 
-Every run has a memory limit, half of the machine unless you say otherwise. Runs whose limits fit
+Every run has a memory limit; unless you say otherwise it is half of what the machine can give, so
+two such runs work side by side. Runs whose limits fit
 together work at the same time, each in its own directory; the others wait in the order they came,
 and offlap says for whom. A run over its memory ends alone and says so.
 
@@ -165,18 +174,22 @@ and offlap says for whom. A run over its memory ends alone and says so.
 | 123 | the run was ended by memory, time, silence, a full disk, `offlap stop` or a restart of the server |
 | 124 | the server is busy and `--no-wait` was given |
 | 125 | offlap itself failed |
+| 130 | interrupted before there was a run |
 
 With `--json` the field `outcome` says it in one word, so a command that itself returns 119 is not
 mistaken for offlap.
 
 ## Secrets
 
-Files that look like secrets (`.env`, `*.pem`, `*.key`, `id_*`, cloud credentials) stay on the
-laptop even when git tracks them; `--include` sends one you name. Variables of the laptop are not
+Files whose names look like secrets (`.env`, `*.pem`, `*.key`, SSH keys like `id_work`, cloud
+credentials) stay on the laptop even when git tracks them; `--include` sends one you name. offlap
+looks at names, not into the files: `offlap files` shows what would go. Variables of the laptop are not
 passed on. `--secret NAME` passes one: its value goes through the encrypted connection straight to
 your command; offlap never puts it on a command line, into a log or on a disk.
 
-offlap runs your code on a machine you trust with it. It is not a sandbox.
+offlap runs your code on a machine you trust with it. It is not a sandbox. If other people have
+accounts there: the port of a service is open to them while a native run goes, and on a Mac the port
+of a tunnel too. In containers both are closed to them, and on Linux a tunnel serves only you.
 
 ## Licence
 
