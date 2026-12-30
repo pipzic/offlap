@@ -179,9 +179,11 @@ func (v *view) follow(ctx context.Context, l *client.Link, id string) (int, erro
 	}
 	making, ahead, notes := false, "", 0
 	st, err := l.Watch(ctx, id, func(st *wire.Status) error {
-		if now := waits(st); st.State == wire.Queued && now != ahead {
-			ahead = now
-			say("%s waits for %s", id, now)
+		// The free memory in the reason changes all the time, only other runs are news.
+		if now := strings.Join(st.Ahead, " "); st.State == wire.Queued && now != ahead {
+			if ahead = now; now != "" {
+				say("%s waits for %s", id, waits(st))
+			}
 		}
 		if st.Making && !making {
 			making = true

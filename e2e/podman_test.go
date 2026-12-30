@@ -250,7 +250,7 @@ func TestPodmanRevived(t *testing.T) {
 		exec.Command("pkill", "-KILL", "-f", name).Run()
 	}
 	if out, err := exec.Command("podman", "ps").CombinedOutput(); err == nil {
-		t.Skipf("Podman helped itself: %s", out)
+		t.Fatalf("Podman helped itself, so this proves nothing: %s", out)
 	}
 	b.ok("run", "--image", image, "--memory", "100M", "--", "true")
 }

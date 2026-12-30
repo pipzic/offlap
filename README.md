@@ -148,7 +148,7 @@ A container that needs more than usual gets it with options of `podman run`:
 [tasks.network]
 image  = "docker.io/library/alpine:3"
 podman = ["--cap-add=NET_ADMIN", "--device=/dev/net/tun", "--sysctl=net.ipv4.ip_forward=1"]
-run    = "ip tuntap add dev tun0 mode tun && ip addr add 10.0.0.1/24 dev tun0"
+run    = "apk add -q iproute2 && ip tuntap add dev tun0 mode tun && ip addr add 10.0.0.1/24 dev tun0"
 ```
 
 Podman runs without root, so they give rights inside the container only, never more than your user
