@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.4 (2026-12-31)
 
 - `podman = ["--cap-add=NET_ADMIN", "--device=/dev/net/tun"]` and `--podman=OPTION`: more options of
   `podman run` for tests that need a tunnel, a device or a setting of the kernel.
