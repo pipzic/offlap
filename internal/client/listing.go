@@ -77,6 +77,28 @@ func (l *Listing) Source(path string) string {
 	return filepath.Join(l.root, path)
 }
 
+// Absent finds words of a command that name files of the project which stay on the laptop. expected
+// are patterns of files the run has anyway or makes itself.
+func (l *Listing) Absent(dir string, words, expected []string) (all []string) {
+	sent, known := map[string]bool{}, files.NewGlobs(append([]string{"target"}, expected...))
+	for _, f := range l.Files {
+		sent[f.Path] = true
+	}
+	for _, w := range words {
+		p := filepath.ToSlash(filepath.Join(dir, w))
+		if filepath.IsAbs(w) || !filepath.IsLocal(p) || sent[p] || local.Match(p) || known.Match(p) || slices.Contains(all, p) {
+			continue
+		}
+		if st, err := os.Stat(filepath.Join(l.root, p)); err == nil && st.Mode().IsRegular() {
+			all = append(all, p)
+		}
+	}
+	return all
+}
+
+// Secret tells whether a file looks like one that holds secrets.
+func Secret(path string) bool { return looksSecret(path) }
+
 // List finds the files of the project that go to the server: what git would commit now, tracked or
 // not, without secrets.
 func List(root string, include, exclude []string, history bool) (*Listing, error) {

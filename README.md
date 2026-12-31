@@ -151,7 +151,7 @@ get = ["dist/*"]
 
 ```sh
 offlap run test
-offlap run test -- -k login     # more arguments for the command
+offlap run test -- -k login     # more arguments, added to the end of the command
 ```
 
 All settings with examples: `offlap help file`.
@@ -169,6 +169,22 @@ Podman runs without root, so they give rights inside the container only, never m
 the runs has on the server. Tests that start virtual machines take `podman = ["--device=/dev/kvm"]`.
 Tests that call `ip netns exec` take `podman = ["--cap-add=NET_ADMIN", "--cap-add=SYS_ADMIN",
 "--volume=/sys:/run/sys:ro"]`: without the last one the system refuses them a new `/sys`.
+
+If you come from Docker:
+
+- `ping` and raw sockets need `podman = ["--cap-add=NET_RAW"]`. Docker gives this right to everybody,
+  Podman does not, and a test that hides the error of `ping` takes it for a closed network.
+- `root` in the container is the user of the runs outside, not the root of the server.
+- There is no Docker inside. What tests need beside them goes into `[services]`.
+
+A run can also be a stand that lives for hours. Start it with `-d` and work in it step by step; every
+command sees its files, services and variables:
+
+```sh
+offlap run -d --image alpine:3 -- sleep 6h     # prints the name of the run: k3x9qa
+offlap exec k3x9qa -- ./step-1.sh              # as often as you like, with the exit code
+offlap stop k3x9qa
+```
 
 `prepare` runs once and again only when the files it depends on change (`prepare_inputs`; by default
 the usual ones: `requirements*.txt`, `pyproject.toml`, `package-lock.json`, `go.sum`, …) or when

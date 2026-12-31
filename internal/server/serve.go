@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -221,7 +222,8 @@ func (h Home) start(q wire.StartRequest) (*wire.Status, error) {
 		if _, err := exec.LookPath("podman"); err != nil {
 			return nil, wire.Errorf(wire.KindBad, "Podman is not installed on this server; see: offlap setup")
 		}
-		if _, err := os.Stat(kvm); spec.InPodman() && wantsKVM(spec.Podman) && err == nil && !mayUse(kvm) {
+		if _, err := os.Stat(kvm); err == nil && !mayUse(kvm) &&
+			(spec.InPodman() && wantsKVM(spec.Podman) || slices.ContainsFunc(spec.Services, func(s wire.Service) bool { return wantsKVM(s.Podman) })) {
 			return nil, wire.Errorf(wire.KindBad, "the user of the runs may not use %s on this server; see: offlap setup", kvm)
 		}
 	}

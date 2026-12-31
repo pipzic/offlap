@@ -62,6 +62,7 @@ type Service struct {
 	Ready   string            `toml:"ready"`
 	Tmpfs   []string          `toml:"tmpfs"`
 	Memory  string            `toml:"memory"`
+	Podman  []string          `toml:"podman"` // more options of `podman run`
 }
 
 type Project struct {
@@ -160,6 +161,9 @@ func (p *Project) read() error {
 		}
 		if _, err := ParseSize(s.Memory); err != nil {
 			return fmt.Errorf("%s: service %q: memory: %w", path, name, err)
+		}
+		if err := checkPodman(s.Podman); err != nil {
+			return fmt.Errorf("%s: service %q: %w", path, name, err)
 		}
 	}
 	for name, t := range p.Tasks {
@@ -270,10 +274,8 @@ func (s Settings) Check() error {
 			}
 		}
 	}
-	for _, o := range s.Podman {
-		if !strings.HasPrefix(o, "-") {
-			return fmt.Errorf("podman: %q is not an option; write name and value as one: \"--device=/dev/net/tun\"", o)
-		}
+	if err := checkPodman(s.Podman); err != nil {
+		return err
 	}
 	for _, m := range []map[string]string{s.Tunnels, s.Data} {
 		for name := range m {
@@ -284,6 +286,15 @@ func (s Settings) Check() error {
 	}
 	if s.Dir != "" && !filepath.IsLocal(s.Dir) {
 		return fmt.Errorf("dir: %q is outside the project", s.Dir)
+	}
+	return nil
+}
+
+func checkPodman(options []string) error {
+	for _, o := range options {
+		if !strings.HasPrefix(o, "-") {
+			return fmt.Errorf("podman: %q is not an option; write name and value as one: \"--device=/dev/net/tun\"", o)
+		}
 	}
 	return nil
 }
@@ -299,7 +310,7 @@ func (p *Project) Beside(s Settings) (all []wire.Service, err error) {
 		}
 		memory, _ := ParseSize(d.Memory)
 		all = append(all, wire.Service{Name: name, Image: d.Image, Port: d.Port, Env: d.Env, Command: d.Command,
-			Ready: d.Ready, Tmpfs: d.Tmpfs, Memory: memory})
+			Ready: d.Ready, Tmpfs: d.Tmpfs, Memory: memory, Podman: d.Podman})
 	}
 	return all, nil
 }

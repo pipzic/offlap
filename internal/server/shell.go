@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net"
@@ -86,6 +87,25 @@ func Attach(h Home, id string) error {
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	os.WriteFile(h.run(id, "attached"), nil, 0o600)
 	c.Run()
+	return nil
+}
+
+// Inside becomes one more command in the container of a run that is going on. coded is the command as
+// JSON in base64, so no shell on the way touches it.
+func Inside(h Home, id, coded string) error {
+	var argv []string
+	data, err := base64.StdEncoding.DecodeString(coded)
+	if err == nil {
+		err = json.Unmarshal(data, &argv)
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := h.load(id); err != nil {
+		return err
+	}
+	login()
+	Become(append([]string{"podman", "exec", "-i", "offlap-" + id}, argv...))
 	return nil
 }
 

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/pipzic/offlap/internal/files"
 )
 
 func TestValues(t *testing.T) {
@@ -204,5 +206,21 @@ func TestOwnAddress(t *testing.T) {
 		if own.Address != want || own.Admin != address || own.Administrator().Address != address || own.Own() != own {
 			t.Errorf("%s: %+v", address, own)
 		}
+	}
+}
+
+func TestAbsent(t *testing.T) {
+	root := t.TempDir()
+	for _, p := range []string{"sent.sh", "sub/a.sh", "sub/.env", ".venv/bin/pytest", "target/app", "dist/x"} {
+		os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755)
+		os.WriteFile(filepath.Join(root, p), nil, 0o644)
+	}
+	l := &Listing{root: root, Files: files.Manifest{{Path: "sent.sh"}}}
+	words := []string{"sh", "sub/a.sh", "./sub/a.sh", "sent.sh", "sub", "none.sh", "/etc/passwd", "../x", ".venv/bin/pytest", "target/app", "dist/x", "sub/.env"}
+	if got := strings.Join(l.Absent("", words, []string{"dist/*"}), " "); got != "sub/a.sh sub/.env" {
+		t.Error(got)
+	}
+	if got := strings.Join(l.Absent("sub", []string{"a.sh", "../sent.sh"}, nil), " "); got != "sub/a.sh" {
+		t.Error(got)
 	}
 }

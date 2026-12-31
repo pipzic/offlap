@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -246,7 +247,7 @@ func (p *podman) service(ctx context.Context, sv *wire.Service, inside bool) err
 	for k, v := range sv.Env {
 		args = append(args, "--env", k+"="+p.expand(v))
 	}
-	args = append(append(args, image), sv.Command...)
+	args = slices.Concat(args, sv.Podman, []string{image}, sv.Command)
 
 	j.argv, j.kill = args, func(time.Duration) { discard(name) }
 	life, stop := context.WithCancel(context.Background())

@@ -204,6 +204,7 @@ type Service struct {
 	Ready   string            `json:"ready,omitempty"` // shell command inside it that passes when it is ready
 	Tmpfs   []string          `json:"tmpfs,omitempty"` // directories in memory
 	Memory  int64             `json:"memory"`
+	Podman  []string          `json:"podman,omitempty"` // more options of `podman run`
 }
 
 // Data is a directory or a file from outside the project. The command finds its place in the

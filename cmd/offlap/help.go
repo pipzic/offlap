@@ -16,6 +16,7 @@ Commands
   show     everything about one run
   logs     output of a run: the last lines, a search, all of it
   shell    a terminal in the same environment, to look around
+  exec     one more command inside a run that is going on
   get      bring back the files a run made
   stop     stop a run with all its processes
   init     write offlap.toml for this project
@@ -39,6 +40,7 @@ Exit codes: the one of your command, or
 	"run": `
 offlap run [flags] -- COMMAND [ARGUMENTS]     run a command in the project directory
 offlap run [flags] TASK [-- ARGUMENTS]        run a task from offlap.toml
+                                              (they are added to the end of its command)
 offlap run [flags] --script FILE [ARGUMENTS]  run a script of the laptop, "-" reads it from stdin; it
                                               goes to sh when it does not begin with #!/bin/bash or so
 
@@ -100,7 +102,8 @@ offlap.toml, in the root of the project. "offlap init" writes a first one; every
   prepare = "python -m venv .venv && .venv/bin/pip install -q -r requirements.txt"
 
   [tasks.test]                          # offlap run test
-  run     = ".venv/bin/pytest -q"       # a line for the shell or a list: ["pytest", "-q"]
+  run     = ".venv/bin/pytest -q"       # a line for the shell or a list: ["pytest", "-q"];
+                                        # offlap run test -- -x   adds -x to its end
   silence = "10m"
 
   [tasks.build]                         # offlap run build
@@ -136,7 +139,8 @@ Around it
   port    = 5432
   env     = { POSTGRES_PASSWORD = "test" }
   ready   = "pg_isready -U postgres"    # without it: somebody listens on the port
-  # also: command = ["..."], tmpfs = ["/var/lib/postgresql"], memory = "1G"
+  # also: command = ["..."], tmpfs = ["/var/lib/postgresql"], memory = "1G",
+  #       podman = ["--cap-add=NET_ADMIN"]
 
   [tasks.test.tunnels]
   API = "localhost:8080"                # an address the laptop can reach; the place is in API
@@ -175,6 +179,19 @@ offlap shell [flags of run] [TASK]
 Opens a shell on the server with the files of the project as they are now, in the environment of
 the task or of the flags: the same image, services, tunnels and variables. Everything goes away
 when you leave the shell.
+`,
+	"exec": `
+offlap exec [RUN] -- COMMAND [ARGUMENTS]
+
+Runs one more command in the container of a run that is going on, as often as you like. Its output
+comes straight here and is not stored; the exit code is the one of the command. It has the files,
+services and variables of the run, but not its secret variables, and counts in the limits of the run.
+A command of one argument with spaces goes to the shell.
+
+  offlap run -d stand                        a task that starts something and stays; prints k3x9qa
+  offlap exec k3x9qa -- ./step-1.sh
+  offlap exec k3x9qa -- 'ps aux | head'
+  offlap stop k3x9qa
 `,
 	"init": `
 offlap init

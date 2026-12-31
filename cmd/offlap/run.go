@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -175,6 +176,15 @@ send:
 			say("not sent, they look like secrets: %s (send with --include)", few(list.Secrets, 5))
 			if set.Git {
 				say("but the history is sent, with those of them that were ever committed")
+			}
+		}
+		if try == 0 {
+			for _, f := range list.Absent(spec.Dir, spec.Argv, slices.Concat(set.Keep, set.Get, set.Exclude)) {
+				why := "git ignores it"
+				if client.Secret(f) {
+					why = "it looks like a secret"
+				}
+				say("%s is not sent, %s; if the run needs it: --include %s", f, why, f)
 			}
 		}
 		if len(list.Files) == 0 {

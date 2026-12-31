@@ -7,12 +7,45 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/pipzic/offlap/internal/client"
 	"github.com/pipzic/offlap/internal/wire"
 )
+
+// cmdExec runs one more command inside a run that is going on.
+func cmdExec(ctx context.Context, args []string) (int, error) {
+	at := slices.Index(args, "--")
+	if at < 0 || at == len(args)-1 {
+		return 0, usagef("say what to run: offlap exec RUN -- COMMAND")
+	}
+	rest, o, err := parseFlags("on=").parse(args[:at])
+	if err != nil {
+		return 0, err
+	}
+	argv := args[at+1:]
+	if len(argv) == 1 && strings.ContainsAny(argv[0], " \t\n") {
+		argv = []string{"sh", "-c", argv[0]}
+	}
+	l, id, err := find(rest, o)
+	if err != nil {
+		return 0, err
+	}
+	defer l.Close()
+	var st wire.Status
+	if err := l.Call(ctx, wire.Show, wire.RunRequest{ID: id}, &st); err != nil {
+		return 0, err
+	}
+	switch {
+	case !st.Spec.InPodman():
+		return 0, plain(fmt.Errorf("run %s works on the machine itself; `offlap exec` gets only into containers", id))
+	case st.State != wire.Running:
+		return 0, plain(fmt.Errorf("the command of run %s does not go now: %s", id, strings.TrimPrefix(summary(&st), id+" ")))
+	}
+	return l.Server.Exec(ctx, id, argv)
+}
 
 func cmdShell(ctx context.Context, args []string) (int, error) {
 	p, err := here()

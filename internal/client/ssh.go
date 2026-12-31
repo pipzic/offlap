@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -241,6 +242,28 @@ func (s Server) Attach(ctx context.Context, id string) error {
 	c := s.ssh(ctx, []string{"-tt"}, place+`exec "$h/offlap-helper-`+helpers.Version()+`" attach `+id)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return c.Run()
+}
+
+// Exec runs a command in the container of a run that is going on, with the input and output of the
+// caller, and returns its code.
+func (s Server) Exec(ctx context.Context, id string, argv []string) (int, error) {
+	text, err := json.Marshal(argv)
+	if err != nil {
+		return 0, err
+	}
+	c := s.ssh(ctx, nil, place+`exec "$h/offlap-helper-`+helpers.Version()+`" inside `+id+" "+base64.StdEncoding.EncodeToString(text))
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err = c.Run()
+	var ended *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		return 0, ctx.Err()
+	case errors.As(err, &ended) && ended.ExitCode() == 255: // of ssh itself
+		return 0, fmt.Errorf("%w with %s any more, or the command ended with code 255", ErrConnect, s.Name)
+	case errors.As(err, &ended):
+		return ended.ExitCode(), nil
+	}
+	return 0, err
 }
 
 func (s Server) advice(text string) string {

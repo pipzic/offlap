@@ -189,3 +189,47 @@ func TestContainerLinks(t *testing.T) {
 		t.Errorf("%q\n%s", a.out, a.err)
 	}
 }
+
+// A command inside a run that goes on: the same files, services and variables, its own code.
+func TestExec(t *testing.T) {
+	b := newPodmanBox(t)
+	b.write("offlap.toml", `
+memory = "200M"
+image = "`+redis+`"
+[services.DB]
+image = "`+redis+`"
+port = 6379
+tmpfs = ["/data"]
+memory = "200M"
+podman = ["--cap-add=NET_RAW", "--env=EXTRA=yes"]
+ready = "[ \"$EXTRA\" = yes ] && redis-cli ping"
+[tasks.stand]
+needs = ["DB"]
+dir = "sub"
+env = { WHO = "stand" }
+run = "echo up > state; sleep 300"
+`)
+	b.write("sub/a.txt", "a")
+	id := strings.TrimSpace(b.ok("run", "-d", "stand").out)
+	b.until("the stand is up", func() bool { return b.offlap("exec", id, "--", "cat", "state").out == "up\n" })
+	if a := b.ok("exec", id, "--", `redis-cli -u redis://$DB set k "it's $WHO" && echo two > state`); a.out != "OK\n" {
+		t.Errorf("%q %s", a.out, a.err)
+	}
+	if a := b.ok("exec", "--", "sh", "-c", `redis-cli -u redis://$DB get k; cat state; echo "$1"`, "sh", `a "b" $c`); a.out != "it's stand\ntwo\na \"b\" $c\n" {
+		t.Errorf("%q %s", a.out, a.err)
+	}
+	if a := b.offlap("exec", id, "--", "sh", "-c", "exit 7"); a.code != 7 {
+		t.Errorf("code %d %s", a.code, a.err)
+	}
+	b.want(119, "exec", id)
+	b.ok("stop", id)
+	b.want(123, "wait", id)
+	if a := b.want(119, "exec", id, "--", "true"); !strings.Contains(a.err, "does not go now") {
+		t.Error(a.err)
+	}
+	native := strings.TrimSpace(b.ok("run", "-d", "--native", "--", "sleep", "60").out)
+	if a := b.want(119, "exec", native, "--", "true"); !strings.Contains(a.err, "on the machine itself") {
+		t.Error(a.err)
+	}
+	b.ok("stop", native)
+}

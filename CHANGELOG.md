@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (2026-12-31)
+
+- offlap says so before the start when the command names a file of the project that is not sent because
+  git ignores it.
+- `offlap exec RUN -- COMMAND` runs one more command in the container of a run that is going on: a stand
+  can live for hours while you work in it step by step.
+- A service takes more options of `podman run` too: `podman = ["--device=/dev/kvm"]` in `[services.X]`.
+- The help and the README tell where the arguments after `--` go and what is different from Docker.
+
 ## 0.2.1 (2026-12-31)
 
 - `offlap logs`, `wait`, `get` and `show` find runs from before `offlap setup` again.

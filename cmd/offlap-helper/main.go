@@ -11,7 +11,7 @@ import (
 
 func main() {
 	server.Prepare()
-	args := append(os.Args[1:], "", "")
+	args := append(os.Args[1:], "", "", "")
 	var err error
 	switch h := server.DefaultHome(); args[0] {
 	case "serve":
@@ -32,6 +32,8 @@ func main() {
 		err = server.Enter(args[1])
 	case "attach":
 		err = server.Attach(h, args[1])
+	case "inside":
+		err = server.Inside(h, args[1], args[2])
 	case "env":
 		server.PrintEnv()
 	default:
