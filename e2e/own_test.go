@@ -69,6 +69,9 @@ func TestOwnUser(t *testing.T) {
 	if r := b.json(123, "run", "--json", "--memory", "100M", "--", "awk", "BEGIN { while (1) a[n++] = n \" takes memory\" }"); r.Outcome != "memory" {
 		t.Errorf("the limit of memory: %+v", r)
 	}
+	// The registry limits how much one address may take, so the image goes over from the other user.
+	b.sh("podman image exists " + image + " || podman pull -q " + image + `
+		podman save ` + image + ` | ../ssh offlap@127.0.0.1 env -u XDG_CONFIG_HOME -u XDG_RUNTIME_DIR podman load`)
 	in := []string{"run", "--image", image, "--memory", "200M"}
 	if a := b.ok(append(in, "--", "cat", "a.txt")...); a.out != "hello\n" {
 		t.Errorf("in a container: %q", a.out)
