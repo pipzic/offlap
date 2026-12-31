@@ -186,6 +186,10 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 		if over.outcome == wire.OutOfMemory || over.outcome == wire.OutOfDisk {
 			wait = 0
 		}
+		if over.outcome == wire.OutOfMemory && sc != nil && !j.build {
+			sc.end() // the system is at it already; Podman has to find all of it ended
+		}
+		t.settle()
 		if j.kill != nil {
 			j.kill(wait)
 		}
@@ -208,6 +212,7 @@ func (s *supervisor) do(ctx context.Context, j job) (code int, err error) {
 	if over != nil {
 		<-done
 	}
+	t.settle()
 	code = c.ProcessState.ExitCode()
 	if ws, ok := c.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
 		code = 128 + int(ws.Signal())

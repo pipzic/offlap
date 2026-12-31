@@ -8,6 +8,10 @@
   can live for hours while you work in it step by step.
 - A service takes more options of `podman run` too: `podman = ["--device=/dev/kvm"]` in `[services.X]`.
 - The help and the README tell where the arguments after `--` go and what is different from Docker.
+- The second and later steps of an image build had no limit of their own, so an end of memory could take
+  Podman instead of the step and leave its working containers on the disk.
+- A container over its limit of memory is removed at once. Sometimes that took from five seconds to more
+  than a minute, and the container could stay until the next run.
 
 ## 0.2.1 (2026-12-31)
 

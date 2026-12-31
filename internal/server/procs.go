@@ -95,6 +95,17 @@ func (t *tree) reap(all []proc) {
 	t.ended = now
 }
 
+// settle takes note of all ends there are. Podman waits long for the process of a container that is
+// over when nobody did.
+func (t *tree) settle() {
+	for range 20 {
+		if t.reap(processes()); len(t.ended) == 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 func (t *tree) join(more []proc) {
 	for _, p := range more {
 		t.seen[p.pid] = p.start

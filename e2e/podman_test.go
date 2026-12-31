@@ -210,6 +210,9 @@ get = ["made", "d"]
 	id := strings.TrimSpace(b.ok("run", "-d", "test").out)
 	b.until("the build works", func() bool { return strings.Contains(b.ok("logs", "--prepare", id).out, "waiting\n") })
 	t.Logf("Podman itself takes %s bytes for a build", strings.TrimSpace(b.ok("run", "--native", "--memory", "64M", "--", "sh", "-c", "find /sys/fs/cgroup/user.slice -path '*/podman/memory.peak' -exec cat {} + 2>/dev/null; true").out))
+	if limit := b.ok("run", "--native", "--memory", "64M", "--", "sh", "-c", "find /sys/fs/cgroup/user.slice -path '*/steps/memory.max' -exec cat {} + 2>/dev/null; true").out; strings.Contains(limit, "max") {
+		t.Errorf("the second step of a build has no limit of its own: %q", limit)
+	}
 	b.ok("stop", id)
 	b.want(123, "wait", id)
 	if after := left(); after != before {

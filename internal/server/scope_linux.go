@@ -100,7 +100,8 @@ func killTogether() {
 // nest makes room for the control groups of a build inside this scope, where its limits hold. A
 // group with others in it may have no processes itself, so this one moves aside. The steps get
 // less than the whole: when they use it up, the system stops one of them and not Podman, which has
-// to take away what the build made so far.
+// to take away what the build made so far. Every step has a group inside the one with this limit:
+// its own group goes with it.
 func nest(argv []string) {
 	own := ownScope()
 	if own == "" {
@@ -115,7 +116,7 @@ func nest(argv []string) {
 		fail(125, "no control group for the build: %v", err)
 	}
 	if i := slices.Index(argv, "--cgroup-parent"); i >= 0 {
-		argv[i+1] = own + "/steps"
+		argv[i+1] = own + "/steps/step"
 		steps := cgroups + own + "/steps"
 		os.WriteFile(cgroups+own+"/cgroup.subtree_control", []byte("+memory"), 0)
 		if all := number(cgroups + own + "/memory.max"); all > 0 && os.Mkdir(steps, 0o755) == nil {
