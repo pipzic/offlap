@@ -167,6 +167,8 @@ run    = "apk add -q iproute2 && ip tuntap add dev tun0 mode tun && ip addr add 
 
 Podman runs without root, so they give rights inside the container only, never more than the user of
 the runs has on the server. Tests that start virtual machines take `podman = ["--device=/dev/kvm"]`.
+Tests that call `ip netns exec` take `podman = ["--cap-add=NET_ADMIN", "--cap-add=SYS_ADMIN",
+"--volume=/sys:/run/sys:ro"]`: without the last one the system refuses them a new `/sys`.
 
 `prepare` runs once and again only when the files it depends on change (`prepare_inputs`; by default
 the usual ones: `requirements*.txt`, `pyproject.toml`, `package-lock.json`, `go.sum`, …) or when
