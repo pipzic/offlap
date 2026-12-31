@@ -41,6 +41,16 @@ func TestOwnUser(t *testing.T) {
 	if _, err := user.Lookup("offlap"); err == nil {
 		t.Fatal("the user is there without consent")
 	}
+	// A user of that name that somebody else made stays as it is.
+	b.sh("sudo -n useradd --no-create-home --comment theirs offlap")
+	if a := b.offlap("setup", "--yes"); !strings.Contains(a.out, "was not made by offlap") || strings.Contains(a.err, "useradd") {
+		t.Errorf("the user of somebody else: %s\n%s", a.out, a.err)
+	}
+	if a := b.offlap("setup", "--undo", "--yes"); a.code == 0 || exec.Command("id", "-u", "offlap").Run() != nil {
+		t.Errorf("the user of somebody else is gone: %d %s", a.code, a.err)
+	}
+	b.sh("sudo -n userdel offlap")
+
 	a := b.ok("setup", "--yes")
 	t.Logf("%s\n%s", a.out, a.err)
 	if a := b.ok("server", "list", "--json"); !strings.Contains(a.out, `"offlap@127.0.0.1"`) {
@@ -56,7 +66,7 @@ func TestOwnUser(t *testing.T) {
 	if a := b.ok("run", "--", "sh", "-c", "id -un; id -Gn; cat a.txt; grep -c 'offlap$' ~/.ssh/authorized_keys; grep -c "+me.Username+" ~/.ssh/authorized_keys"+"; true"); !strings.HasPrefix(a.out, "offlap\nofflap\nhello\n") || !strings.HasSuffix(a.out, "\n0\n") {
 		t.Errorf("on the machine: %q", a.out)
 	}
-	if r := b.json(123, "run", "--json", "--memory", "100M", "--", "sh", "-c", "tail /dev/zero"); r.Outcome != "memory" {
+	if r := b.json(123, "run", "--json", "--memory", "100M", "--", "awk", "BEGIN { while (1) a[n++] = n \" takes memory\" }"); r.Outcome != "memory" {
 		t.Errorf("the limit of memory: %+v", r)
 	}
 	in := []string{"run", "--image", image, "--memory", "200M"}
@@ -68,8 +78,11 @@ func TestOwnUser(t *testing.T) {
 		if a := b.ok(append(in, open...)...); a.out != "open\n" {
 			t.Errorf("a virtual machine: %q", a.out)
 		}
-		if a := b.ok(append(append(in, "--user", "1234"), open...)...); a.out != "open\n" {
-			t.Errorf("a virtual machine with another user of the image: %q", a.out)
+		// As at a start of the server: the device comes without the entry, and udev is told about it.
+		b.sh(`echo 'a+ /dev/kvm - - - - group:offlap:---' | sudo -n systemd-tmpfiles --create -
+			sudo -n udevadm trigger --action=add --settle /sys/class/misc/kvm`)
+		if a := b.ok(append(in, open...)...); a.out != "open\n" {
+			t.Errorf("a virtual machine after a start of the server: %q", a.out)
 		}
 	} else {
 		t.Log("no /dev/kvm here")
@@ -77,7 +90,7 @@ func TestOwnUser(t *testing.T) {
 
 	a = b.ok("setup", "--undo", "--yes")
 	t.Logf("%s", a.err)
-	if out, _ := exec.Command("sh", "-c", "getent passwd offlap; getent group offlap; grep offlap /etc/subuid /etc/subgid; ls -d /home/offlap /etc/tmpfiles.d/offlap.conf 2>/dev/null").Output(); len(out) > 0 {
+	if out, _ := exec.Command("sh", "-c", "getent passwd offlap; getent group offlap; grep offlap /etc/subuid /etc/subgid; ls -d /home/offlap /etc/tmpfiles.d/offlap.conf /etc/udev/rules.d/90-offlap.rules 2>/dev/null; find /tmp /var/tmp -nouser 2>/dev/null").Output(); len(out) > 0 {
 		t.Errorf("left: %s", out)
 	}
 	if a := b.ok("run", "--", "id", "-un"); a.out != me.Username+"\n" {

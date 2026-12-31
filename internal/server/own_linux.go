@@ -26,16 +26,37 @@ var keyLine = regexp.MustCompile(`(?m)` + aKey)
 
 const (
 	makeUser = `id -u ` + wire.User + ` >/dev/null 2>&1 || useradd --create-home --user-group --password '*' ` +
-		`--shell "$(command -v bash || echo /bin/sh)" --comment 'runs of offlap' ` + wire.User
+		`--shell "$(command -v bash || echo /bin/sh)" --comment '` + wire.UserMark + `' ` + wire.User
 
 	// The new user writes into its own directory itself: root would follow any link there.
 	letIn = `sed -En 's!` + aKey + `!\1\2 offlap!p' %s | su - ` + wire.User + ` -c 'umask 077 && mkdir -p .ssh && ` +
 		`cat >> .ssh/authorized_keys && sort -u -o .ssh/authorized_keys .ssh/authorized_keys'`
 
-	// systemd does it again at every start of the server. The group of the device stays as it is.
+	// The group of the device stays as it is. The device is made anew at every start of the server,
+	// mostly after systemd-tmpfiles had its turn, so udev calls it once more.
 	giveKVM = `echo 'a+ ` + kvm + ` - - - - group:` + wire.User + `:rw' > /etc/tmpfiles.d/offlap.conf && ` +
-		`systemd-tmpfiles --create /etc/tmpfiles.d/offlap.conf`
+		`systemd-tmpfiles --create /etc/tmpfiles.d/offlap.conf` + "\n" +
+		`if command -v udevadm >/dev/null; then mkdir -p /etc/udev/rules.d && ` +
+		`echo 'KERNEL=="kvm", SUBSYSTEM=="misc", RUN+="'"$(command -v systemd-tmpfiles)"' --create /etc/tmpfiles.d/offlap.conf"' ` +
+		`> /etc/udev/rules.d/90-offlap.rules; udevadm control --reload || true; fi`
 )
+
+// ownRuntimeDir forgets the runtime directory of another user. /etc/environment, su and sudo may pass
+// one on; Podman and systemd would fail on it.
+func ownRuntimeDir() {
+	mine := func(dir string) bool {
+		var st unix.Stat_t
+		return unix.Stat(dir, &st) == nil && int(st.Uid) == os.Getuid()
+	}
+	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir == "" || mine(dir) {
+		return
+	}
+	os.Unsetenv("XDG_RUNTIME_DIR")
+	os.Unsetenv("DBUS_SESSION_BUS_ADDRESS")
+	if dir := "/run/user/" + strconv.Itoa(os.Getuid()); mine(dir) {
+		os.Setenv("XDG_RUNTIME_DIR", dir)
+	}
+}
 
 // ownUser tells whether the runs have it. entered means that the caller can log in as it already.
 func ownUser(entered bool) wire.Check {
@@ -43,11 +64,15 @@ func ownUser(entered bool) wire.Check {
 	if userName() == wire.User {
 		return c
 	}
-	_, err := user.Lookup(wire.User)
+	u, err := user.Lookup(wire.User)
 	if err == nil && entered {
 		return c
 	}
 	c = wire.Check{Name: wire.OwnUser, Optional: true, Text: "runs work as " + userName() + " and reach the files of that user"}
+	if err == nil && u.Name != wire.UserMark {
+		c.Text += "; the user " + wire.User + " of this server was not made by offlap, so it stays as it is"
+		return c
+	}
 	home, _ := os.UserHomeDir()
 	keys := filepath.Join(home, ".ssh", "authorized_keys")
 	if data, err := os.ReadFile(keys); err != nil || !keyLine.Match(data) {

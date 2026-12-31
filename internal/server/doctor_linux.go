@@ -48,7 +48,7 @@ func checks(q wire.DoctorRequest) []wire.Check {
 			limits.Fix, limits.Root = bus, true
 		}
 	}
-	all = append(all, limits)
+	all = append(all, limits, own) // the user comes first, the rest needs it
 
 	if output("busctl", "get-property", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "KillUserProcesses") == "b true" {
 		if _, err := os.Stat("/var/lib/systemd/linger/" + name); err != nil {
@@ -57,7 +57,6 @@ func checks(q wire.DoctorRequest) []wire.Check {
 		}
 	}
 
-	all = append(all, own)
 	if c := virtualMachines(); c != nil && name == wire.User {
 		all = append(all, *c)
 	}

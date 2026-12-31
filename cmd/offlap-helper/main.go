@@ -10,6 +10,7 @@ import (
 )
 
 func main() {
+	server.Prepare()
 	args := append(os.Args[1:], "", "")
 	var err error
 	switch h := server.DefaultHome(); args[0] {

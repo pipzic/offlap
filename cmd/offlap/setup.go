@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/pipzic/offlap/internal/client"
@@ -32,11 +33,8 @@ func cmdDoctor(ctx context.Context, args []string) (int, error) {
 		return verdict(all), printJSON(all)
 	}
 	printChecks(s, all)
-	for _, c := range all {
-		if c.Fix != "" {
-			say("to bring what is missing: offlap setup --on %s", s.Name)
-			break
-		}
+	if fixable(all) {
+		say("to bring what is missing: offlap setup --on %s", s.Name)
 	}
 	return verdict(all), nil
 }
@@ -78,6 +76,10 @@ func printChecks(s client.Server, all []wire.Check) {
 	}
 }
 
+func fixable(all []wire.Check) bool {
+	return slices.ContainsFunc(all, func(c wire.Check) bool { return c.Fix != "" })
+}
+
 func verdict(all []wire.Check) int {
 	for _, c := range all {
 		if !c.OK && !c.Optional {
@@ -111,10 +113,8 @@ func cmdSetup(ctx context.Context, args []string) (int, error) {
 			return 0, err
 		}
 		printChecks(s, all)
-		for _, c := range all {
-			if c.Fix != "" {
-				return 0, plain(fmt.Errorf("the user %s of %s is no administrator; to bring what is missing, call first: offlap server add %s USER@HOST with one who is", wire.User, s.Name, s.Name))
-			}
+		if fixable(all) {
+			return 0, plain(fmt.Errorf("the user %s of %s is no administrator; to bring what is missing, call first: offlap server add %s USER@HOST with one who is", wire.User, s.Name, s.Name))
 		}
 		say("nothing to do on %s", s.Name)
 		return verdict(all), nil
@@ -138,9 +138,7 @@ func cmdSetup(ctx context.Context, args []string) (int, error) {
 		if all, err = examine(ctx, admin, wire.DoctorRequest{Entered: entered}); err != nil {
 			return 0, err
 		}
-		say("%s now:", s.Name)
-		printChecks(admin, all)
-		if round == 1 {
+		if round == 1 || !fixable(all) {
 			break
 		}
 	}
@@ -150,8 +148,16 @@ func cmdSetup(ctx context.Context, args []string) (int, error) {
 				return 0, plain(fmt.Errorf("the user %s is there, but ssh does not let you in; look for the reason with: ssh %s", wire.User, own.Address))
 			}
 		}
+		say("%s now:", s.Name)
+		printChecks(admin, all)
 		return verdict(all), nil
 	}
+	// What counts in the end is how it looks to the user of the runs.
+	if all, err = examine(ctx, own, wire.DoctorRequest{}); err != nil {
+		return 0, err
+	}
+	say("%s now, for the runs:", s.Name)
+	printChecks(own, all)
 	if s.Address == own.Address {
 		return verdict(all), nil
 	}
@@ -234,9 +240,12 @@ func undo(ctx context.Context, s, admin, own client.Server, o options) (int, err
 	}
 	say("this removes the user %s from %s with its runs, files and containers", wire.User, s.Name)
 	if err := carryOut(ctx, admin, map[bool][]string{true: {
-		"loginctl terminate-user " + wire.User + " 2>/dev/null; pkill -KILL -u " + wire.User + "; sleep 1; true",
-		"if id -u " + wire.User + " >/dev/null 2>&1; then userdel --remove " + wire.User + "; fi",
-		"rm -f /etc/tmpfiles.d/offlap.conf",
+		"grep -q '^" + wire.User + ":[^:]*:[^:]*:[^:]*:" + wire.UserMark + ":' /etc/passwd || { echo 'there is no user " + wire.User + " that offlap made' >&2; false; }",
+		"if [ -e /etc/tmpfiles.d/offlap.conf ]; then echo 'a+ /dev/kvm - - - - group:" + wire.User + ":---' | systemd-tmpfiles --create -; fi",
+		"rm -f /etc/tmpfiles.d/offlap.conf /etc/udev/rules.d/90-offlap.rules; udevadm control --reload 2>/dev/null || true",
+		"loginctl disable-linger " + wire.User + " 2>/dev/null; loginctl terminate-user " + wire.User + " 2>/dev/null; pkill -KILL -u " + wire.User + "; sleep 1",
+		"find /tmp /var/tmp -user " + wire.User + " -delete 2>/dev/null || true",
+		"userdel --remove " + wire.User,
 	}}, o); err != nil {
 		return 0, err
 	}

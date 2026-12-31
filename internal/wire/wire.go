@@ -297,6 +297,9 @@ type ServerInfo struct {
 // User is the user of the server that offlap makes for the runs, with a group of the same name.
 const User = "offlap"
 
+// UserMark is the comment of that user, to tell it from one that somebody else made.
+const UserMark = "runs of offlap"
+
 // OwnUser is the name of the check that tells whether there is one.
 const OwnUser = "own user"
 

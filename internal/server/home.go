@@ -214,3 +214,6 @@ func (h Home) active() []wire.Status {
 	}
 	return out
 }
+
+// Prepare puts the environment of the process right. It goes before everything else.
+func Prepare() { ownRuntimeDir() }
