@@ -34,6 +34,7 @@ func TestOwnUser(t *testing.T) {
 	b.env = append(b.env, "XDG_CONFIG_HOME="+dir+"/config", "XDG_STATE_HOME="+dir+"/state", "OFFLAP_SSH="+dir+"/ssh")
 	address := me.Username + "@127.0.0.1"
 	b.ok("server", "add", "box", address)
+	early := b.json(0, "run", "--json", "--", "echo", "early").ID
 
 	if a := b.want(119, "setup"); !strings.Contains(a.err, "as root: id -u offlap") || !strings.Contains(a.err, "nothing is changed") {
 		t.Errorf("without consent: %s", a.err)
@@ -65,6 +66,9 @@ func TestOwnUser(t *testing.T) {
 
 	if a := b.ok("run", "--", "sh", "-c", "id -un; id -Gn; cat a.txt; grep -c 'offlap$' ~/.ssh/authorized_keys; grep -c "+me.Username+" ~/.ssh/authorized_keys"+"; true"); !strings.HasPrefix(a.out, "offlap\nofflap\nhello\n") || !strings.HasSuffix(a.out, "\n0\n") {
 		t.Errorf("on the machine: %q", a.out)
+	}
+	if a := b.ok("logs", early); a.out != "early\n" {
+		t.Errorf("a run from before: %q", a.out)
 	}
 	if r := b.json(123, "run", "--json", "--memory", "100M", "--", "awk", "BEGIN { while (1) a[n++] = n \" takes memory\" }"); r.Outcome != "memory" {
 		t.Errorf("the limit of memory: %+v", r)

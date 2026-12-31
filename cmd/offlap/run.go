@@ -453,12 +453,16 @@ func find(rest []string, o options) (*client.Link, string, error) {
 	return link(serverOf(r)), r.ID, nil
 }
 
-// serverOf finds where a run is; the address of the server may have changed since.
+// serverOf finds where a run is; the address of the server may have changed since. A run from before
+// `offlap setup` stays with the user that started it.
 func serverOf(r *client.Record) client.Server {
 	s := client.Server{Name: r.Server, Address: r.Address}
 	if cfg, err := client.LoadConfig(); err == nil {
 		if now, ok := cfg.Servers[r.Server]; ok {
 			s = now
+			if now.Admin != "" && now.Admin == r.Address {
+				s = now.Administrator()
+			}
 		}
 	}
 	s.Inside = r.Inside

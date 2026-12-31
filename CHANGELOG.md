@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 (2026-12-31)
+
+- `offlap logs`, `wait`, `get` and `show` find runs from before `offlap setup` again.
+
 ## 0.2.0 (2026-12-31)
 
 - `offlap setup` makes a user of its own for the runs on a Linux server, `offlap`, with a group of the
