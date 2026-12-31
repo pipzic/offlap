@@ -1,3 +1,3 @@
 package server
 
-func ownRuntimeDir() {}
+func ownDirs() {}

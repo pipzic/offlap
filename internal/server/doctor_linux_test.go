@@ -1,6 +1,7 @@
 package server
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -39,5 +40,21 @@ sk-ssh-ed25519@openssh.com AAAAGnNr offlap
 	}
 	if !keyLine.MatchString(in) || keyLine.MatchString("# ssh-ed25519 AAAAold gone\nwords\n") {
 		t.Error("keys are not recognized")
+	}
+}
+
+func TestOwnDirs(t *testing.T) {
+	if isRoot() {
+		t.Skip("root may enter everything")
+	}
+	closed, mine := t.TempDir(), t.TempDir()
+	os.Chmod(closed, 0)
+	t.Setenv("XDG_CONFIG_HOME", closed+"/config")
+	t.Setenv("XDG_DATA_HOME", mine)
+	t.Setenv("XDG_CACHE_HOME", mine+"/new")
+	t.Setenv("XDG_RUNTIME_DIR", "/")
+	ownDirs()
+	if os.Getenv("XDG_CONFIG_HOME") != "" || os.Getenv("XDG_DATA_HOME") != mine || os.Getenv("XDG_CACHE_HOME") != mine+"/new" || os.Getenv("XDG_RUNTIME_DIR") == "/" {
+		t.Errorf("%q", os.Environ())
 	}
 }

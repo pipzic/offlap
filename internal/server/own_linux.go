@@ -41,9 +41,14 @@ const (
 		`> /etc/udev/rules.d/90-offlap.rules; udevadm control --reload || true; fi`
 )
 
-// ownRuntimeDir forgets the runtime directory of another user. /etc/environment, su and sudo may pass
-// one on; Podman and systemd would fail on it.
-func ownRuntimeDir() {
+// ownDirs forgets directories of another user. /etc/environment, su and sudo may pass them on; Podman
+// and systemd would fail on them.
+func ownDirs() {
+	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
+		if dir := os.Getenv(name); dir != "" && unix.Access(dir, unix.R_OK|unix.X_OK) == unix.EACCES {
+			os.Unsetenv(name)
+		}
+	}
 	mine := func(dir string) bool {
 		var st unix.Stat_t
 		return unix.Stat(dir, &st) == nil && int(st.Uid) == os.Getuid()
