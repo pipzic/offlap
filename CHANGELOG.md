@@ -3,6 +3,8 @@
 ## 0.2.1 (2026-12-31)
 
 - `offlap logs`, `wait`, `get` and `show` find runs from before `offlap setup` again.
+- An image build with a small limit of memory leaves more of it to Podman, which has to clean up after
+  a step that took too much.
 
 ## 0.2.0 (2026-12-31)
 

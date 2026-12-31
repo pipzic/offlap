@@ -202,6 +202,7 @@ get = ["made", "d"]
 	b.write("Containerfile", "FROM "+image+"\nRUN echo two > /two\nRUN echo waiting; sleep 600\n")
 	id := strings.TrimSpace(b.ok("run", "-d", "test").out)
 	b.until("the build works", func() bool { return strings.Contains(b.ok("logs", "--prepare", id).out, "waiting\n") })
+	t.Logf("Podman itself takes %s bytes for a build", strings.TrimSpace(b.ok("run", "--native", "--memory", "64M", "--", "sh", "-c", "find /sys/fs/cgroup/user.slice -path '*/podman/memory.peak' -exec cat {} + 2>/dev/null; true").out))
 	b.ok("stop", id)
 	b.want(123, "wait", id)
 	if after := left(); after != before {
