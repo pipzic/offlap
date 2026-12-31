@@ -75,7 +75,12 @@ func (h Home) answer(st *wire.Stream) {
 	case wire.List:
 		st.Answer(h.list(), nil)
 	case wire.Doctor:
-		st.Answer(h.doctor(), nil)
+		var q wire.DoctorRequest
+		if err := json.Unmarshal(r.Params, &q); err != nil {
+			bad(err)
+			return
+		}
+		st.Answer(h.doctor(q), nil)
 	case wire.Have:
 		var q wire.HaveRequest
 		if err := json.Unmarshal(r.Params, &q); err != nil {
@@ -215,6 +220,9 @@ func (h Home) start(q wire.StartRequest) (*wire.Status, error) {
 		login()
 		if _, err := exec.LookPath("podman"); err != nil {
 			return nil, wire.Errorf(wire.KindBad, "Podman is not installed on this server; see: offlap setup")
+		}
+		if _, err := os.Stat(kvm); spec.InPodman() && wantsKVM(spec.Podman) && err == nil && !mayUse(kvm) {
+			return nil, wire.Errorf(wire.KindBad, "the user of the runs may not use %s on this server; see: offlap setup", kvm)
 		}
 	}
 	st := wire.Status{Spec: spec, State: wire.Queued, Created: time.Now()}

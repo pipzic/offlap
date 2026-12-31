@@ -30,7 +30,7 @@ const (
 	Stop    = "stop"    // RunRequest -> Status
 	Get     = "get"     // GetRequest -> bytes
 	Clean   = "clean"   // CleanRequest -> CleanReply
-	Doctor  = "doctor"  // Empty -> []Check
+	Doctor  = "doctor"  // DoctorRequest -> []Check
 	Tunnel  = "tunnel"  // RunRequest -> bool, then a byte with the number of the tunnel, then plain bytes
 )
 
@@ -294,11 +294,22 @@ type ServerInfo struct {
 
 // Check is one thing a run may need. Fix is the command that brings it, empty when only a person
 // can; Root tells that the command needs an administrator.
+// User is the user of the server that offlap makes for the runs, with a group of the same name.
+const User = "offlap"
+
+// OwnUser is the name of the check that tells whether there is one.
+const OwnUser = "own user"
+
+// DoctorRequest: Entered means that the caller can already log in as User.
+type DoctorRequest struct {
+	Entered bool `json:"entered,omitempty"`
+}
+
 type Check struct {
 	Name     string `json:"name"`
 	OK       bool   `json:"ok"`
 	Optional bool   `json:"optional,omitempty"` // runs work without it, with less comfort
 	Text     string `json:"text"`
-	Fix      string `json:"fix,omitempty"`
+	Fix      string `json:"fix,omitempty"` // commands, one on a line
 	Root     bool   `json:"root,omitempty"`
 }

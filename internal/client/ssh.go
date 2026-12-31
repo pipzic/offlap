@@ -27,11 +27,32 @@ import (
 type Server struct {
 	Name    string `toml:"-" json:"name"`
 	Address string `toml:"address" json:"address"`
+	Admin   string `toml:"admin,omitempty" json:"admin,omitempty"`   // the address of who set it up, when Address leads to the own user of the runs
 	System  string `toml:"system,omitempty" json:"system,omitempty"` // linux, darwin; empty when not known yet
 	// Inside means the virtual machine of Podman on a Mac. For offlap it is one more Linux server
 	// behind the first one, with its own ~/.offlap.
 	Inside bool `toml:"-" json:"inside,omitempty"`
 	Asleep bool `toml:"-" json:"-"` // do not start the virtual machine only to look into it
+	Quiet  bool `toml:"-" json:"-"` // ssh asks nothing, even when a person is there
+}
+
+// Own is the same server entered as the user offlap makes there for the runs.
+func (s Server) Own() Server {
+	s.Admin = s.Administrator().Address
+	scheme, rest := "", s.Address
+	if after, ok := strings.CutPrefix(rest, "ssh://"); ok {
+		scheme, rest = "ssh://", after
+	}
+	s.Address = scheme + wire.User + "@" + rest[strings.LastIndex(rest, "@")+1:]
+	return s
+}
+
+// Administrator is the same server entered as the one who sets it up.
+func (s Server) Administrator() Server {
+	if s.Admin != "" {
+		s.Address, s.Admin = s.Admin, ""
+	}
+	return s
 }
 
 // inside is what comes before a script that runs in the virtual machine.
@@ -82,7 +103,7 @@ func (s Server) ssh(ctx context.Context, extra []string, script string) *exec.Cm
 	args := []string{"-T", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
 		"-o", "Compression=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
 		"-o", "ControlPath=none", "-o", "LogLevel=ERROR"}
-	if !Interactive() {
+	if s.Quiet || !Interactive() {
 		args = append(args, "-o", "BatchMode=yes")
 	}
 	args = append(append(args, extra...), s.Address, "sh -c '"+s.wrap(extra, script)+"'")
@@ -158,7 +179,7 @@ func (s Server) enter(ctx context.Context) (ses *wire.Session, need []string, er
 		patience = 3 * time.Minute // the virtual machine may have to start first
 	}
 	timer := time.AfterFunc(patience, func() {
-		if !Interactive() {
+		if s.Quiet || !Interactive() {
 			cmd.Process.Kill()
 		}
 	})

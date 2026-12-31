@@ -9,7 +9,7 @@ import (
 	"github.com/pipzic/offlap/internal/wire"
 )
 
-func checks() []wire.Check {
+func checks(wire.DoctorRequest) []wire.Check {
 	all := []wire.Check{{Name: "limits", OK: true, Text: "memory is limited by watching the run, it may exceed the limit for a moment"}}
 	// The memory of the machine is taken only as it is needed, but it does not come back by itself.
 	machine := func(podman string) string {

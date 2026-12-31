@@ -21,8 +21,14 @@ var installers = []struct{ tool, install, podman, bus string }{
 	{"apk", "apk add ", "podman crun", ""},
 }
 
-func checks() []wire.Check {
+func checks(q wire.DoctorRequest) []wire.Check {
 	var all []wire.Check
+	// Whose runs it is about: of the own user when there is or can be one.
+	own, name := ownUser(q.Entered), userName()
+	if own.OK || own.Fix != "" {
+		name = wire.User
+	}
+	_, absent := user.Lookup(name)
 	podman, bus, crun := "", "", ""
 	for _, i := range installers {
 		if _, err := exec.LookPath(i.tool); err == nil {
@@ -45,11 +51,15 @@ func checks() []wire.Check {
 	all = append(all, limits)
 
 	if output("busctl", "get-property", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "KillUserProcesses") == "b true" {
-		name := userName()
 		if _, err := os.Stat("/var/lib/systemd/linger/" + name); err != nil {
 			all = append(all, wire.Check{Name: "logout", Text: "this server ends the processes of a user at logout, so a run would not outlive the connection",
 				Fix: "loginctl enable-linger " + quote(name), Root: true})
 		}
+	}
+
+	all = append(all, own)
+	if c := virtualMachines(); c != nil && name == wire.User {
+		all = append(all, *c)
 	}
 
 	version := podmanVersion()
@@ -60,8 +70,8 @@ func checks() []wire.Check {
 		}
 		all = append(all, c)
 	}
-	if ids := subordinate(); ids != "" {
-		all = append(all, wire.Check{Name: "user numbers", Optional: true, Text: "none are set aside for the containers of " + userName() + ", " + forContainers, Fix: ids, Root: true})
+	if ids := subordinate(name); ids != "" && absent == nil { // a new user usually gets them at once
+		all = append(all, wire.Check{Name: "user numbers", Optional: true, Text: "none are set aside for the containers of " + name + ", " + forContainers, Fix: ids, Root: true})
 	}
 	if version != "" {
 		c := wire.Check{Name: "Podman", OK: true, Text: version}
@@ -84,11 +94,12 @@ func userName() string {
 
 // subordinate gives the command that sets numbers aside for the users inside containers, or
 // nothing when the user has them.
-func subordinate() string {
-	if isRoot() {
+func subordinate(name string) string {
+	u, err := user.Lookup(name)
+	if err != nil || u.Uid == "0" {
 		return ""
 	}
-	name, next := userName(), int64(100000)
+	next := int64(100000)
 	var missing []string
 	for file, flag := range map[string]string{"/etc/subuid": "--add-subuids", "/etc/subgid": "--add-subgids"} {
 		data, _ := os.ReadFile(file)
@@ -98,7 +109,7 @@ func subordinate() string {
 			if len(f) != 3 {
 				continue
 			}
-			have = have || f[0] == name || f[0] == strconv.Itoa(os.Getuid())
+			have = have || f[0] == name || f[0] == u.Uid
 			from, _ := strconv.ParseInt(f[1], 10, 64)
 			n, _ := strconv.ParseInt(f[2], 10, 64)
 			next = max(next, from+n)

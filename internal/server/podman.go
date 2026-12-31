@@ -453,6 +453,15 @@ func (p *podman) whose() (string, error) {
 	return out, nil
 }
 
+// wantsKVM tells whether options of podman run ask for the device of virtual machines.
+func wantsKVM(options []string) bool {
+	return slices.ContainsFunc(options, func(o string) bool {
+		device, ok := strings.CutPrefix(o, "--device=")
+		from, _, _ := strings.Cut(device, ":")
+		return ok && from == kvm
+	})
+}
+
 // container is a job that runs a command in a container of its own.
 func (p *podman) container(name, dir string, argv []string) job {
 	spec := &p.st.Spec
@@ -483,6 +492,9 @@ func (p *podman) container(name, dir string, argv []string) job {
 		args = append(args, "--user", spec.User)
 	}
 	args = append(args, spec.Podman...)
+	if wantsKVM(spec.Podman) && !slices.ContainsFunc(spec.Podman, func(o string) bool { return strings.HasPrefix(o, "--group-add") }) {
+		args = append(args, "--group-add=keep-groups") // the right to the device comes from a group
+	}
 	for _, c := range spec.Cache {
 		from := p.home.path("cache", spec.Project, strings.ReplaceAll(strings.Trim(c, "/"), "/", "_"))
 		os.MkdirAll(from, 0o755)

@@ -89,16 +89,30 @@ offlap run --image docker.io/library/debian:13 --platform linux/arm64 -- make
 ```
 
 Everything else is the same: files, output, exit codes, limits, results. offlap never switches from
-one way to the other by itself. If the server has no Podman, bring it once:
+one way to the other by itself.
+
+### Prepare a server
+
+Runs on the machine itself work at once, as the user you log in with. `setup` gives them more:
 
 ```sh
 offlap doctor     # what the server has and what is missing; changes nothing
 offlap setup      # shows the commands, asks, runs them
 ```
 
-On Linux Podman has to work with `crun`; where Docker brought `runc`, `setup` adds it.
+- **A user of their own.** On Linux `setup` makes the user `offlap` with a group of the same name, and
+  the runs work as that user: they do not reach your files, and their containers, caches and rights
+  belong to them alone. The SSH keys that let you into the server let you in as `offlap` too. No user
+  or group that was there before is changed.
+- **Containers.** `setup` brings Podman when it is not there. It has to work with `crun`; where Docker
+  brought `runc`, `setup` adds it.
+- **Virtual machines.** Where the server has `/dev/kvm`, the runs may use it.
 
-A Mac server needs no setup for native runs. For containers Podman makes a virtual machine there;
+An administrator does this once, through `sudo`. offlap remembers that address for the next `setup`
+and enters as `offlap` for everything else. On another laptop: `offlap server add box
+offlap@buildbox.example.com`. `offlap setup --undo` takes the user away again with all it had.
+
+A Mac server needs no setup for native runs, and they stay with the user you log in with. For containers Podman makes a virtual machine there;
 `offlap setup` does that too and gives it half of the memory. offlap works inside that machine as on
 any Linux server: limits, queue and files are its own. It is started when a run needs it, and the
 Mac does not fall asleep while a run goes.
@@ -151,8 +165,8 @@ podman = ["--cap-add=NET_ADMIN", "--device=/dev/net/tun", "--sysctl=net.ipv4.ip_
 run    = "apk add -q iproute2 && ip tuntap add dev tun0 mode tun && ip addr add 10.0.0.1/24 dev tun0"
 ```
 
-Podman runs without root, so they give rights inside the container only, never more than your user
-has on the server.
+Podman runs without root, so they give rights inside the container only, never more than the user of
+the runs has on the server. Tests that start virtual machines take `podman = ["--device=/dev/kvm"]`.
 
 `prepare` runs once and again only when the files it depends on change (`prepare_inputs`; by default
 the usual ones: `requirements*.txt`, `pyproject.toml`, `package-lock.json`, `go.sum`, …) or when
@@ -277,7 +291,9 @@ keys and certificates are in it. `offlap files` shows what would go. Variables o
 passed on. `--secret NAME` passes one: its value goes through the encrypted connection straight to
 your command; offlap never puts it on a command line, into a log or on a disk.
 
-offlap runs your code on a machine you trust with it. It is not a sandbox. If other people have
+offlap runs your code on a machine you trust with it. It is not a sandbox. After `offlap setup` the
+runs have a user of their own on a Linux server and do not reach what belongs to you there; before
+that they can do there what you can. If other people have
 accounts there: the port of a service is open to them while a native run goes, and on a Mac the port
 of a tunnel too. In containers both are closed to them, and on Linux a tunnel serves only you.
 

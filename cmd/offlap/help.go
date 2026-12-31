@@ -219,11 +219,14 @@ Checks the connection and everything a run may need, and tells how to mend what 
 nothing. Code 1 when runs will not work.
 `,
 	"setup": `
-offlap setup [--on NAME] [--yes]
+offlap setup [--on NAME] [--yes]     bring what is missing
+offlap setup [--on NAME] --undo      take the own user of the runs away again
 
-Brings to the server what is missing, once: usually Podman, for runs in containers. Shows every
-command first and asks. Commands of an administrator go through sudo; it may ask for a password.
-Runs on the machine itself need no setup.
+Prepares a server, once. On Linux it makes the user "offlap" with a group of its own: runs work as
+that user from then on, apart from your files, with containers and virtual machines of their own.
+Your SSH keys on the server let you in as that user too. Brings Podman when it is not there.
+Shows every command first and asks. Commands of an administrator go through sudo; it may ask for a
+password. Runs work without setup too, then as the user of your address.
 `,
 	"clean": `
 offlap clean [--on NAME] [--all] [--dry-run] [--yes] [--json]

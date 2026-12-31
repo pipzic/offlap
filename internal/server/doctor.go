@@ -5,11 +5,13 @@ import (
 	"os/exec"
 	"strings"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/pipzic/offlap/internal/wire"
 )
 
 // doctor looks at everything a run may need and tells how to mend what is missing. It changes nothing.
-func (h Home) doctor() []wire.Check {
+func (h Home) doctor(q wire.DoctorRequest) []wire.Check {
 	login()
 	var all []wire.Check
 	if free := freeDisk(h.existing()); free < 5<<30 {
@@ -22,8 +24,14 @@ func (h Home) doctor() []wire.Check {
 	} else {
 		all = append(all, wire.Check{Name: "internet", Optional: true, Text: "no; images and packages have to be there already"})
 	}
-	return append(all, checks()...)
+	return append(all, checks(q)...)
 }
+
+// kvm is the device that makes virtual machines fast.
+const kvm = "/dev/kvm"
+
+// mayUse tells whether this user can read and write a device.
+func mayUse(path string) bool { return unix.Access(path, unix.R_OK|unix.W_OK) == nil }
 
 const forContainers = "only needed to run in containers"
 

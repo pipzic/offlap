@@ -194,3 +194,15 @@ func TestGuarded(t *testing.T) {
 		t.Error("a directory that is not there: ", err)
 	}
 }
+
+func TestOwnAddress(t *testing.T) {
+	for address, want := range map[string]string{
+		"me@box.example.com": "offlap@box.example.com", "box": "offlap@box", "ssh://me@box:2222": "ssh://offlap@box:2222",
+		"ssh://box": "ssh://offlap@box", "me@corp@gate": "offlap@gate", "offlap@box": "offlap@box",
+	} {
+		own := Server{Name: "b", Address: address}.Own()
+		if own.Address != want || own.Admin != address || own.Administrator().Address != address || own.Own() != own {
+			t.Errorf("%s: %+v", address, own)
+		}
+	}
+}
