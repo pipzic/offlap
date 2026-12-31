@@ -192,12 +192,19 @@ get = ["made", "d"]
 		return b.ok("run", "--native", "--memory", "64M", "--", "sh", "-c", "podman ps -a --external | grep Storage | sort").out
 	}
 	before := left()
-	b.write("Containerfile", "FROM "+image+"\nRUN echo one > /one\nRUN echo x | awk '{ while (1) a[i++] = i }'\n")
-	if r := b.json(123, "run", "--memory", "200M", "--json", "test"); r.Outcome != "memory" {
-		t.Errorf("a build over its memory: %+v", r)
-	}
-	if after := left(); after != before {
-		t.Errorf("a build over its memory left something: %q, then %q", before, after)
+	for n := range 10 { // what the build is at when the memory ends is different every time
+		b.write("Containerfile", fmt.Sprintf("FROM %s\nRUN echo one %d > /one\nRUN echo x | awk '{ while (1) a[i++] = i }'\n", image, n))
+		r := b.json(123, "run", "--memory", "200M", "--json", "test")
+		if r.Outcome != "memory" {
+			t.Errorf("a build over its memory: %+v", r)
+		}
+		if after := left(); after != before {
+			system, _ := exec.Command("sudo", "-n", "dmesg").Output()
+			lines := strings.Split(strings.TrimSpace(string(system)), "\n")
+			t.Errorf("build %d over its memory left something: %q, then %q\n%s\n%s", n, before, after,
+				b.ok("logs", "--prepare", r.ID).out, strings.Join(lines[max(len(lines)-60, 0):], "\n"))
+			before = after
+		}
 	}
 	b.write("Containerfile", "FROM "+image+"\nRUN echo two > /two\nRUN echo waiting; sleep 600\n")
 	id := strings.TrimSpace(b.ok("run", "-d", "test").out)
