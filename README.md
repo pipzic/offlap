@@ -101,8 +101,8 @@ offlap setup      # shows the commands, asks, runs them
 ```
 
 - **A user of their own.** On Linux `setup` makes the user `offlap` with a group of the same name, and
-  the runs work as that user: they do not reach your files, and their containers, caches and rights
-  belong to them alone. The SSH keys that let you into the server let you in as `offlap` too. No user
+  the runs work as that user: they cannot change your files, nor read those closed to other users, and
+  their containers, caches and rights belong to them alone. The SSH keys that let you into the server let you in as `offlap` too. No user
   or group that was there before is changed.
 - **Containers.** `setup` brings Podman when it is not there. It has to work with `crun`; where Docker
   brought `runc`, `setup` adds it.
@@ -292,8 +292,8 @@ passed on. `--secret NAME` passes one: its value goes through the encrypted conn
 your command; offlap never puts it on a command line, into a log or on a disk.
 
 offlap runs your code on a machine you trust with it. It is not a sandbox. After `offlap setup` the
-runs have a user of their own on a Linux server and do not reach what belongs to you there; before
-that they can do there what you can. If other people have
+runs have a user of their own on a Linux server and can do there what any other user can; before that
+they can do what you can. If other people have
 accounts there: the port of a service is open to them while a native run goes, and on a Mac the port
 of a tunnel too. In containers both are closed to them, and on Linux a tunnel serves only you.
 
