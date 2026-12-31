@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-31)
 
 - `offlap setup` makes a user of its own for the runs on a Linux server, `offlap`, with a group of the
   same name. They do not reach your files any more, and no user or group that was there before gets
   anything. Your SSH keys on the server let you in as that user. Servers without it work as before.
 - Runs may start virtual machines after `setup`: `podman = ["--device=/dev/kvm"]` works in a container.
 - `offlap setup --undo` takes that user away again.
+- The helper does not follow settings and runtime directories of another user, which some servers pass
+  to everybody through `/etc/environment`.
 
 ## 0.1.5 (2026-12-31)
 

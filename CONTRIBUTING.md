@@ -38,7 +38,8 @@ OFFLAP_TEST_BIN=$PWD/dist/offlap OFFLAP_TEST_ADDRESS=me@buildbox.example.com ./e
 
 - A change of behaviour comes with a test that fails without it.
 - Messages say what happened and what to do next, in plain words.
-- No new dependency without a strong reason; no service, root or configuration on the server.
+- No new dependency without a strong reason; no service on the server, and nothing
+  there that needs root outside `offlap setup`.
 - `gofmt`, `go vet` and the tests pass on Linux and macOS.
 
 By sending a change you agree that it is published under the Apache License 2.0.
