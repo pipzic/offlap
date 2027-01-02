@@ -179,11 +179,13 @@ func (b *box) until(what string, f func() bool) {
 	b.Fatalf("did not happen: %s", what)
 }
 
+// awkward are arguments that a shell on the way would change.
+var awkward = []string{"a b", `"q"`, "$HOME", "it's", "*", `\n`, "", "[x]", "ü"}
+
 func TestCommand(t *testing.T) {
 	b := newBox(t)
-	args := []string{"a b", `"q"`, "$HOME", "it's", "*", `\n`, "", "[x]", "ü"}
-	a := b.want(7, append([]string{"run", "--", "sh", "-c", `printf '<%s>\n' "$@"; echo problem >&2; exit 7`, "sh"}, args...)...)
-	want := "<" + strings.Join(args, ">\n<") + ">\nproblem\n"
+	a := b.want(7, append([]string{"run", "--", "sh", "-c", `printf '<%s>\n' "$@"; echo problem >&2; exit 7`, "sh"}, awkward...)...)
+	want := "<" + strings.Join(awkward, ">\n<") + ">\nproblem\n"
 	if a.out != want {
 		t.Errorf("got %q, want %q", a.out, want)
 	}
@@ -729,6 +731,34 @@ func TestNoServer(t *testing.T) {
 		t.Errorf("no list of servers: %s", a.err)
 	}
 	b.ok("run", "--on", "other", "--", "true")
+}
+
+// What people and agents choose a server by.
+func TestServers(t *testing.T) {
+	b := newBox(t)
+	id := strings.TrimSpace(b.ok("run", "-d", "--memory", "100M", "--", "sleep", "60").out)
+	a := b.ok("server", "list")
+	for _, word := range []string{"system", "processors", "memory", "disk", "Podman", "internet", "tools", "sudo", "runs now", id} {
+		if !strings.Contains(a.out, word) {
+			t.Errorf("no %q in\n%s", word, a.out)
+		}
+	}
+	var all []struct {
+		Name string
+		Can  struct {
+			OS, Arch string
+			CPUs     int
+			Memory   int64
+			Disk     int64 `json:"disk_free"`
+		}
+	}
+	if err := json.Unmarshal([]byte(b.ok("server", "list", "--json").out), &all); err != nil {
+		t.Fatal(err)
+	}
+	if can := all[0].Can; can.Arch == "" || can.OS == "" || can.CPUs < 1 || can.Memory < 1<<20 || can.Disk < 1<<20 || !b.real && can.Arch != runtime.GOARCH {
+		t.Errorf("%+v", all)
+	}
+	b.ok("stop", id)
 }
 
 func TestLost(t *testing.T) {

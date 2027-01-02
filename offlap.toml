@@ -9,3 +9,10 @@ run = "go vet ./... && go test ./..."
 [tasks.build]
 run = "scripts/build.sh --all"
 get = ["dist/offlap-*"]
+
+# The same on the machine itself, with the tests that need Podman. Only some of them, and none may
+# be skipped: offlap run machine -- TestContainer TestClean
+[tasks.machine]
+native  = true
+prepare = "mkdir -p .go && curl -fsSL https://go.dev/dl/go1.27.5.linux-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/').tar.gz | tar -xz -C .go --strip-components=1"
+run     = "PATH=$PWD/.go/bin:$PATH GOPATH=$PWD/.go/path GOCACHE=$PWD/.go/cache scripts/tests.sh"

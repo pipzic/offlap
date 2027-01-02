@@ -23,6 +23,10 @@ go test -c -o e2e.test ./e2e
 OFFLAP_TEST_BIN=$PWD/dist/offlap OFFLAP_TEST_ADDRESS=me@buildbox.example.com ./e2e.test -test.v
 ```
 
+Or let offlap do it: `offlap run test` runs them in a container on your server, `offlap run machine` on
+the server itself, with the tests that need Podman. `scripts/tests.sh TestClean` runs the named tests and
+fails when one of them is skipped.
+
 ## Where things are
 
 | Directory | What is there |

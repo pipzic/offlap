@@ -44,6 +44,9 @@ func TestTunnel(t *testing.T) {
 	at := laptopServer(t)
 	a := b.ok("run", "--tunnel", "API="+at, "--env", "URL=http://${API}/env", "--", "sh", "-c",
 		fetch+`fetch "http://$API/one"; fetch "$URL"; fetch "http://$API/big" | wc -c; for i in 1 2 3 4 5 6 7 8 9; do fetch "http://$API/$i" & done; wait`)
+	if !strings.Contains(a.err, "through this laptop: keep it on") {
+		t.Errorf("no word that the run needs the laptop: %s", a.err)
+	}
 	if !strings.HasPrefix(a.out, "laptop /one\nlaptop /env\n") || !strings.Contains(a.out, "3000000") || strings.Count(a.out, "laptop") != 11 {
 		t.Errorf("%q\n%s", a.out, a.err)
 	}
@@ -58,6 +61,22 @@ func TestTunnel(t *testing.T) {
 	l.Close()
 	if a := b.offlap("run", "--tunnel", "API="+l.Addr().String(), "--", "sh", "-c", fetch+`fetch "http://$API/" || exit 9`); a.code != 9 || !strings.Contains(a.err, "cannot reach it") {
 		t.Errorf("code %d\n%s", a.code, a.err)
+	}
+}
+
+// The laptop goes away for good while the command needs something behind it.
+func TestTunnelGone(t *testing.T) {
+	b := newBox(t)
+	if testing.Short() {
+		t.Skip("needs a minute")
+	}
+	a := b.ok("run", "-d", "--tunnel", "API="+laptopServer(t), "--", "sh", "-c", fetch+`fetch "http://$API/" || exit 9`)
+	if !strings.Contains(a.err, "needs this laptop") {
+		t.Errorf("no word that the run needs the laptop: %s", a.err)
+	}
+	time.Sleep(65 * time.Second)
+	if r := b.json(9, "wait", strings.TrimSpace(a.out), "--json"); !strings.Contains(strings.Join(r.Notes, " "), "the laptop was away") {
+		t.Errorf("%+v", r)
 	}
 }
 

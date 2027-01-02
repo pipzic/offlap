@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -101,6 +102,124 @@ func TestContainer(t *testing.T) {
 	r := b.json(122, "run", "--json", "--image", "docker.io/library/no-such-image-here:1", "--", "true")
 	if r.Outcome != "prepare-failed" || !strings.Contains(strings.Join(r.Tail, "\n"), "no-such-image-here") {
 		t.Errorf("%+v", r)
+	}
+}
+
+// What a command gets and gives is the same in a container and on the machine itself.
+func TestBothWays(t *testing.T) {
+	b := newPodmanBox(t)
+	args := append([]string{"--", "sh", "-c", `printf '<%s>\n' "$@"; echo problem >&2; exit 7`, "sh"}, awkward...)
+	in := []string{"run", "--image", image, "--memory", "100M"}
+	native, inside := b.want(7, append([]string{"run"}, args...)...), b.want(7, append(in, args...)...)
+	if native.out != inside.out || strings.Count(native.out, "\n") != len(awkward)+1 {
+		t.Errorf("on the machine: %q, in a container: %q", native.out, inside.out)
+	}
+	keys := func(args ...string) string {
+		var m map[string]any
+		json.Unmarshal([]byte(b.want(7, args...).out), &m)
+		return fmt.Sprintf("%v %v %v %v", m["state"], m["outcome"], m["exit_code"], m["tail"])
+	}
+	if n, i := keys("run", "--json", "echo one; exit 7"), keys(append(in, "--json", "echo one; exit 7")...); n != i || n != "done failed 7 [one]" {
+		t.Errorf("on the machine: %s, in a container: %s", n, i)
+	}
+}
+
+// Without Podman a run in a container is a clear mistake and does not go to the machine itself.
+func TestNoPodman(t *testing.T) {
+	b := newBox(t)
+	if strings.Contains(b.ok("server", "list", "--json").out, `"podman": "`) {
+		t.Skip("the server has Podman")
+	}
+	if a := b.want(119, "run", "--image", image, "--", "touch", "here"); !strings.Contains(a.err, "Podman is") || !strings.Contains(a.err, "offlap ") {
+		t.Errorf("%q", a.err)
+	}
+	if a := b.ok("list"); !strings.Contains(a.err, "no runs") {
+		t.Errorf("something was started: %s", a.out)
+	}
+}
+
+// The laptop goes away in the middle of a run in a container.
+func TestContainerLaptopGone(t *testing.T) {
+	b := newPodmanBox(t)
+	c := b.command("run", "--image", image, "--memory", "100M", "--get", "out/*", "--", "sh", "-c",
+		"for i in 1 2 3 4 5; do echo line $i; sleep 1; done; mkdir out; echo made > out/file; exit 5")
+	var errs bytes.Buffer
+	c.Stderr = &errs
+	c.Start()
+	b.until("the run works", func() bool { return strings.Contains(b.offlap("logs").out, "line 1\n") })
+	c.Process.Kill()
+	c.Wait()
+	if a := b.want(5, "wait"); a.out != "line 1\nline 2\nline 3\nline 4\nline 5\n" || b.read("out/file") != "made\n" {
+		t.Errorf("%q, the result %q\n%s", a.out, b.read("out/file"), errs.String())
+	}
+}
+
+// Nothing of offlap is left on the server, and what is not its own is still there.
+func TestContainerClean(t *testing.T) {
+	b := newPodmanBox(t)
+	if b.real {
+		t.Skip("others may use the server")
+	}
+	theirs := fmt.Sprintf("theirs-%d", time.Now().UnixNano())
+	podman := func(args ...string) string {
+		out, err := exec.Command("podman", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("podman %q: %s", args, out)
+		}
+		return string(out)
+	}
+	podman("tag", image, "localhost/"+theirs)
+	podman("create", "--name", theirs, image, "true")
+	t.Cleanup(func() {
+		exec.Command("podman", "rm", theirs).Run()
+		exec.Command("podman", "rmi", "localhost/"+theirs).Run()
+	})
+	b.write("offlap.toml", "name = 'n"+theirs+"'\nmemory = '100M'\n")
+	b.write("Containerfile", "FROM "+image+"\nRUN echo "+theirs+" > /x\n")
+	b.ok("run", "--", "true")
+	b.ok("run", "--containerfile", "Containerfile", "--", "true")
+	id := strings.TrimSpace(b.ok("run", "-d", "--image", image, "--", "sleep", "600").out)
+	if !strings.Contains(podman("images"), "offlap/n"+theirs) {
+		t.Errorf("the image has another name, the test shows nothing: %s", podman("images"))
+	}
+	if a := b.offlap("clean", "--all", "--yes"); a.code == 0 {
+		t.Errorf("a run goes on and was removed: %s%s", a.out, a.err)
+	}
+	b.ok("stop", id)
+	b.want(123, "wait", id)
+	b.ok("clean", "--all", "--yes")
+	if images := podman("images"); strings.Contains(images, "offlap/n"+theirs) || !strings.Contains(images, "localhost/"+theirs) {
+		t.Errorf("images after the cleaning:\n%s", images)
+	}
+	if all := podman("ps", "-a", "--format", "{{.Names}}"); strings.Contains(all, id) || !strings.Contains(all, theirs) {
+		t.Errorf("containers after the cleaning:\n%s", all)
+	}
+	if _, err := os.Stat(b.server); err == nil {
+		t.Errorf("%s is still there", b.server)
+	}
+}
+
+// The disk of the server gets full: a small one, which only this offlap sees.
+func TestDiskFull(t *testing.T) {
+	b := newPodmanBox(t)
+	if b.real || runtime.GOOS != "linux" {
+		t.Skip("needs a disk of its own")
+	}
+	on := func(size string, command string) (r result) {
+		c := exec.Command("podman", "unshare", "sh", "-c", `mount -t tmpfs -o "size=$1" none "$2" && shift 2 && exec "$@"`, "sh", size, b.server, bin, "run", "--json", "--", "sh", "-c", command)
+		var errs bytes.Buffer
+		c.Dir, c.Env, c.Stderr = b.dir, b.env, &errs
+		out, _ := c.Output()
+		if err := json.Unmarshal(out, &r); err != nil || c.ProcessState.ExitCode() != 123 {
+			t.Errorf("code %d: %s%s", c.ProcessState.ExitCode(), out, errs.String())
+		}
+		return r
+	}
+	if r := on("700M", "echo start; head -c 570000000 /dev/zero > big; sleep 30; echo after"); r.Outcome != "disk" || !strings.Contains(r.Message, "disk is left") || len(r.Tail) != 1 || r.Seconds > 20 {
+		t.Errorf("the run takes the disk: %+v", r)
+	}
+	if r := on("300M", "echo start"); r.Outcome != "disk" || !strings.Contains(r.Message, "offlap clean") || len(r.Tail) != 0 {
+		t.Errorf("no disk from the start: %+v", r)
 	}
 }
 
